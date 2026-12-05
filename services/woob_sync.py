@@ -34,45 +34,45 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
 
 CA_REGIONAL_WEBSITES: list[tuple[str, str]] = [
-    ("www.credit-agricole.fr/ca-norddefrance", "Nord de France (59, 62)"),
-    ("www.credit-agricole.fr/ca-alpesprovence", "Alpes Provence"),
-    ("www.credit-agricole.fr/ca-alsace-vosges", "Alsace Vosges"),
-    ("www.credit-agricole.fr/ca-anjou-maine", "Anjou Maine"),
-    ("www.credit-agricole.fr/ca-aquitaine", "Aquitaine"),
-    ("www.credit-agricole.fr/ca-atlantique-vendee", "Atlantique Vendée"),
-    ("www.credit-agricole.fr/ca-briepicardie", "Brie Picardie"),
-    ("www.credit-agricole.fr/ca-centrest", "Centre-Est"),
-    ("www.credit-agricole.fr/ca-centrefrance", "Centre France"),
-    ("www.credit-agricole.fr/ca-centreloire", "Centre Loire"),
-    ("www.credit-agricole.fr/ca-centreouest", "Centre Ouest"),
-    ("www.credit-agricole.fr/ca-cb", "Champagne-Bourgogne"),
-    ("www.credit-agricole.fr/ca-cmds", "Charente-Maritime Deux-Sèvres"),
-    ("www.credit-agricole.fr/ca-charente-perigord", "Charente-Périgord"),
-    ("www.credit-agricole.fr/ca-corse", "Corse"),
-    ("www.credit-agricole.fr/ca-cotesdarmor", "Côtes d'Armor"),
-    ("www.credit-agricole.fr/ca-des-savoie", "Des Savoie"),
-    ("www.credit-agricole.fr/ca-finistere", "Finistère"),
-    ("www.credit-agricole.fr/ca-franchecomte", "Franche-Comté"),
-    ("www.credit-agricole.fr/ca-guadeloupe", "Guadeloupe"),
-    ("www.credit-agricole.fr/ca-illeetvilaine", "Ille-et-Vilaine"),
-    ("www.credit-agricole.fr/ca-languedoc", "Languedoc"),
-    ("www.credit-agricole.fr/ca-loirehauteloire", "Loire Haute-Loire"),
-    ("www.credit-agricole.fr/ca-lorraine", "Lorraine"),
-    ("www.credit-agricole.fr/ca-martinique", "Martinique-Guyane"),
-    ("www.credit-agricole.fr/ca-morbihan", "Morbihan"),
-    ("www.credit-agricole.fr/ca-nord-est", "Nord Est"),
-    ("www.credit-agricole.fr/ca-nmp", "Nord Midi-Pyrénées"),
-    ("www.credit-agricole.fr/ca-normandie", "Normandie"),
-    ("www.credit-agricole.fr/ca-normandie-seine", "Normandie-Seine"),
-    ("www.credit-agricole.fr/ca-paris", "Paris & Île-de-France"),
-    ("www.credit-agricole.fr/ca-pca", "Provence Côte d'Azur"),
-    ("www.credit-agricole.fr/ca-pyrenees-gascogne", "Pyrénées Gascogne"),
-    ("www.credit-agricole.fr/ca-reunion", "La Réunion"),
-    ("www.credit-agricole.fr/ca-sudmed", "Sud Méditerranée"),
-    ("www.credit-agricole.fr/ca-sudrhonealpes", "Sud Rhône Alpes"),
-    ("www.credit-agricole.fr/ca-toulouse31", "Toulouse 31"),
-    ("www.credit-agricole.fr/ca-tourainepoitou", "Touraine Poitou"),
-    ("www.credit-agricole.fr/ca-valdefrance", "Val de France"),
+    ("www.ca-norddefrance.fr", "Nord de France (www.ca-norddefrance.fr)"),
+    ("www.ca-alpesprovence.fr", "Alpes Provence (www.ca-alpesprovence.fr)"),
+    ("www.ca-alsace-vosges.fr", "Alsace-Vosges (www.ca-alsace-vosges.fr)"),
+    ("www.ca-anjou-maine.fr", "Anjou Maine (www.ca-anjou-maine.fr)"),
+    ("www.ca-aquitaine.fr", "Aquitaine (www.ca-aquitaine.fr)"),
+    ("www.ca-atlantique-vendee.fr", "Atlantique Vendée (www.ca-atlantique-vendee.fr)"),
+    ("www.ca-briepicardie.fr", "Brie Picardie (www.ca-briepicardie.fr)"),
+    ("www.ca-cb.fr", "Champagne Bourgogne (www.ca-cb.fr)"),
+    ("www.ca-centrefrance.fr", "Centre France (www.ca-centrefrance.fr)"),
+    ("www.ca-centreloire.fr", "Centre Loire (www.ca-centreloire.fr)"),
+    ("www.ca-centreouest.fr", "Centre Ouest (www.ca-centreouest.fr)"),
+    ("www.ca-centrest.fr", "Centre Est (www.ca-centrest.fr)"),
+    ("www.ca-charente-perigord.fr", "Charente Périgord (www.ca-charente-perigord.fr)"),
+    ("www.ca-cmds.fr", "Charente-Maritime Deux-Sèvres (www.ca-cmds.fr)"),
+    ("www.ca-corse.fr", "Corse (www.ca-corse.fr)"),
+    ("www.ca-cotesdarmor.fr", "Côtes d'Armor (www.ca-cotesdarmor.fr)"),
+    ("www.ca-des-savoie.fr", "Des Savoie (www.ca-des-savoie.fr)"),
+    ("www.ca-finistere.fr", "Finistère (www.ca-finistere.fr)"),
+    ("www.ca-franchecomte.fr", "Franche-Comté (www.ca-franchecomte.fr)"),
+    ("www.ca-guadeloupe.fr", "Guadeloupe (www.ca-guadeloupe.fr)"),
+    ("www.ca-illeetvilaine.fr", "Ille-et-Vilaine (www.ca-illeetvilaine.fr)"),
+    ("www.ca-languedoc.fr", "Languedoc (www.ca-languedoc.fr)"),
+    ("www.ca-loirehauteloire.fr", "Loire Haute-Loire (www.ca-loirehauteloire.fr)"),
+    ("www.ca-lorraine.fr", "Lorraine (www.ca-lorraine.fr)"),
+    ("www.ca-martinique.fr", "Martinique Guyane (www.ca-martinique.fr)"),
+    ("www.ca-morbihan.fr", "Morbihan (www.ca-morbihan.fr)"),
+    ("www.ca-nmp.fr", "Nord Midi-Pyrénées (www.ca-nmp.fr)"),
+    ("www.ca-nord-est.fr", "Nord Est (www.ca-nord-est.fr)"),
+    ("www.ca-normandie-seine.fr", "Normandie Seine (www.ca-normandie-seine.fr)"),
+    ("www.ca-normandie.fr", "Normandie (www.ca-normandie.fr)"),
+    ("www.ca-paris.fr", "Île-de-France (www.ca-paris.fr)"),
+    ("www.ca-pca.fr", "Provence Côte d'Azur (www.ca-pca.fr)"),
+    ("www.ca-pyrenees-gascogne.fr", "Pyrénées Gascogne (www.ca-pyrenees-gascogne.fr)"),
+    ("www.ca-reunion.fr", "La Réunion (www.ca-reunion.fr)"),
+    ("www.ca-sudmed.fr", "Sud Méditerranée (www.ca-sudmed.fr)"),
+    ("www.ca-sudrhonealpes.fr", "Sud Rhône Alpes (www.ca-sudrhonealpes.fr)"),
+    ("www.ca-toulouse31.fr", "Toulouse 31 (www.ca-toulouse31.fr)"),
+    ("www.ca-tourainepoitou.fr", "Touraine Poitou (www.ca-tourainepoitou.fr)"),
+    ("www.ca-valdefrance.fr", "Val de France (www.ca-valdefrance.fr)"),
 ]
 
 _AUTH_EXCEPTIONS = (
@@ -146,6 +146,18 @@ def load_discovered_accounts() -> list[dict[str, Any]]:
         return []
 
 
+def _normalize_cragr_website(website: str) -> str:
+    """Normalize Crédit Agricole regional domain to the format expected by Woob cragr (www.ca-*.fr)."""
+    val = (website or "").strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
+    if val.startswith("www.credit-agricole.fr/ca-"):
+        slug = val.split("www.credit-agricole.fr/", 1)[1]
+        return f"www.{slug}.fr"
+    if val.startswith("credit-agricole.fr/ca-"):
+        slug = val.split("credit-agricole.fr/", 1)[1]
+        return f"www.{slug}.fr"
+    return (website or "").strip()
+
+
 def configure_cragr_backend(
     website: str,
     login: str,
@@ -153,7 +165,7 @@ def configure_cragr_backend(
     backend_name: str = "cragr",
 ) -> None:
     """Configure or update the Crédit Agricole (cragr) backend in ./woob_data/backends (0600)."""
-    website_clean = (website or "").strip()
+    website_clean = _normalize_cragr_website(website)
     login_clean = (login or "").strip()
     password_clean = (password or "").strip()
     if not website_clean or not login_clean or not password_clean:
@@ -195,9 +207,26 @@ def ensure_backend_from_env() -> bool:
     load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
     backends_path = _backends_file_path()
     if os.path.exists(backends_path):
-        cfg = BackendsConfig(backends_path)
-        if list(cfg.iter_backends()):
-            return True
+        try:
+            cfg = BackendsConfig(backends_path)
+            existing = list(cfg.iter_backends())
+            if existing:
+                for bname, mod_name, params in existing:
+                    if mod_name == "cragr" and params.get("website"):
+                        norm_site = _normalize_cragr_website(params["website"])
+                        if norm_site != params["website"]:
+                            cfg.edit_backend(
+                                bname,
+                                {
+                                    "website": norm_site,
+                                    "login": params.get("login", ""),
+                                    "password": params.get("password", ""),
+                                },
+                            )
+                            os.chmod(backends_path, 0o600)
+                return True
+        except PermissionError:
+            return False
 
     website = (os.environ.get("CA_WEBSITE") or "").strip()
     login = (os.environ.get("CA_LOGIN") or "").strip()
@@ -219,8 +248,11 @@ def get_backend_config_status() -> dict[str, Any]:
             "website": CA_REGIONAL_WEBSITES[0][0],
             "login": "",
         }
-    cfg = BackendsConfig(backends_path)
-    backends = list(cfg.iter_backends())
+    try:
+        cfg = BackendsConfig(backends_path)
+        backends = list(cfg.iter_backends())
+    except PermissionError:
+        backends = []
     if not backends:
         return {
             "configured": False,
@@ -487,9 +519,13 @@ def sync_all_accounts(db_path: str | None = None) -> WoobSyncResult:
     """Synchronize all linked Woob accounts without interactive 2FA prompts."""
     ensure_backend_from_env()
     woob = create_woob_client()
-    backends = list(woob.load_backends(CapBank).values())
+    load_errors: list[Any] = []
+    backends = list(woob.load_backends(CapBank, errors=load_errors).values())
 
     if not backends:
+        if load_errors:
+            err_details = "; ".join(f"{e.backend_name}: {e.error}" for e in load_errors)
+            return WoobSyncResult(status="error", message=err_details)
         return WoobSyncResult(
             status="error",
             message="Aucun module bancaire Woob configuré. Rendez-vous sur Connexion bancaire.",
@@ -660,8 +696,12 @@ class RenewalManager:
                 update_woob_modules(woob)
 
             self._set_state("connecting", message="Connexion sécurisée au Crédit Agricole...")
-            backends = list(woob.load_backends(CapBank).values())
+            load_errors: list[Any] = []
+            backends = list(woob.load_backends(CapBank, errors=load_errors).values())
             if not backends:
+                if load_errors:
+                    err_details = "; ".join(f"{e.backend_name}: {e.error}" for e in load_errors)
+                    raise RuntimeError(err_details)
                 raise RuntimeError(
                     "Aucun backend bancaire configuré. Enregistrez vos identifiants sur /bank-connect."
                 )
