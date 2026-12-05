@@ -80,6 +80,11 @@ def init_db(db_path: str | None = None) -> None:
                 initial_balance REAL NOT NULL DEFAULT 0.0,
                 color TEXT NOT NULL DEFAULT '#0d6efd',
                 is_archived INTEGER NOT NULL DEFAULT 0,
+                woob_account_id TEXT,
+                consent_expires_at TEXT,
+                last_synced_at TEXT,
+                sync_status TEXT NOT NULL DEFAULT 'ok',
+                sync_error TEXT,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
@@ -127,7 +132,7 @@ def init_db(db_path: str | None = None) -> None:
                 amount REAL NOT NULL,
                 fitid TEXT,
                 source TEXT NOT NULL DEFAULT 'manual'
-                    CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer')),
+                    CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob')),
                 is_reconciled INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
@@ -163,6 +168,30 @@ def init_db(db_path: str | None = None) -> None:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_recurring_date
                 ON transactions(recurring_id, date)
                 WHERE recurring_id IS NOT NULL;
+            """
+        )
+
+        # Non-destructive column migration on existing accounts table
+        acc_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(accounts)").fetchall()
+        }
+        acc_migrations = [
+            ("woob_account_id", "ALTER TABLE accounts ADD COLUMN woob_account_id TEXT"),
+            ("consent_expires_at", "ALTER TABLE accounts ADD COLUMN consent_expires_at TEXT"),
+            ("last_synced_at", "ALTER TABLE accounts ADD COLUMN last_synced_at TEXT"),
+            ("sync_status", "ALTER TABLE accounts ADD COLUMN sync_status TEXT NOT NULL DEFAULT 'ok'"),
+            ("sync_error", "ALTER TABLE accounts ADD COLUMN sync_error TEXT"),
+        ]
+        for col_name, alter_sql in acc_migrations:
+            if col_name not in acc_cols:
+                conn.execute(alter_sql)
+
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_woob_id
+                ON accounts(woob_account_id)
+                WHERE woob_account_id IS NOT NULL AND woob_account_id != '';
             """
         )
 
@@ -236,6 +265,61 @@ def init_db(db_path: str | None = None) -> None:
                 """
             )
             conn.execute("PRAGMA foreign_keys = ON;")
+
+        tx_ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'"
+        ).fetchone()
+        if tx_ddl_row and tx_ddl_row["sql"] and "'woob'" not in tx_ddl_row["sql"]:
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.executescript(
+                """
+                BEGIN;
+                CREATE TABLE transactions_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    category_id INTEGER,
+                    recurring_id INTEGER,
+                    transfer_group_id TEXT,
+                    date TEXT NOT NULL,
+                    payee TEXT NOT NULL,
+                    memo TEXT NOT NULL DEFAULT '',
+                    amount REAL NOT NULL,
+                    fitid TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual'
+                        CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob')),
+                    is_reconciled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
+                    FOREIGN KEY (recurring_id) REFERENCES recurring_transactions(id) ON DELETE SET NULL
+                );
+                INSERT INTO transactions_new (
+                    id, account_id, category_id, recurring_id, transfer_group_id,
+                    date, payee, memo, amount, fitid, source, is_reconciled, created_at
+                )
+                SELECT
+                    id, account_id, category_id, recurring_id, transfer_group_id,
+                    date, payee, memo, amount, fitid, source, is_reconciled, created_at
+                FROM transactions;
+                DROP TABLE transactions;
+                ALTER TABLE transactions_new RENAME TO transactions;
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_account_fitid
+                    ON transactions(account_id, fitid)
+                    WHERE fitid IS NOT NULL AND fitid != '';
+                CREATE INDEX IF NOT EXISTS idx_transactions_date
+                    ON transactions(date DESC);
+                CREATE INDEX IF NOT EXISTS idx_transactions_account_date
+                    ON transactions(account_id, date DESC);
+                CREATE INDEX IF NOT EXISTS idx_transactions_category
+                    ON transactions(category_id);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_recurring_date
+                    ON transactions(recurring_id, date)
+                    WHERE recurring_id IS NOT NULL;
+                COMMIT;
+                """
+            )
+            conn.execute("PRAGMA foreign_keys = ON;")
     finally:
         conn.close()
 
@@ -266,7 +350,21 @@ def get_accounts_with_balances(
         """,
         (cutoff, cutoff, cutoff),
     ).fetchall()
-    return [dict(row) for row in rows]
+    today_dt = date.today()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        exp_str = item.get("consent_expires_at")
+        if exp_str:
+            try:
+                exp_dt = date.fromisoformat(str(exp_str)[:10])
+                item["consent_days_left"] = (exp_dt - today_dt).days
+            except ValueError:
+                item["consent_days_left"] = None
+        else:
+            item["consent_days_left"] = None
+        result.append(item)
+    return result
 
 
 def get_categories(conn: sqlite3.Connection, cat_type: str | None = None) -> list[dict[str, Any]]:

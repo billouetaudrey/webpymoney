@@ -5,18 +5,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOST=0.0.0.0 \
     PORT=6100 \
     FLASK_DEBUG=0 \
-    PYMONEY_DB_PATH=/app/data/pymoney.db
+    PYMONEY_DB_PATH=/app/data/pymoney.db \
+    WOOB_WORKDIR=/app/woob_data
 
 WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py database.py ./
+COPY app.py database.py sync_bank.py exemple_mensualites.csv ./
 COPY services/ ./services/
 COPY templates/ ./templates/
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data /app/woob_data
 
 EXPOSE 6100
 

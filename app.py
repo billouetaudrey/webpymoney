@@ -44,6 +44,7 @@ from services.scheduler import (
     parse_iso_date,
     process_due_recurring,
 )
+from services import woob_sync
 
 FRENCH_MONTHS = [
     "",
@@ -864,6 +865,15 @@ def create_app(db_path: str | None = None) -> Flask:
             accounts = get_accounts_with_balances(conn, include_archived=False)
             categories = get_categories(conn)
         total_balance = round(sum(float(a["current_balance"]) for a in accounts), 2)
+        linked_accounts = [a for a in accounts if a.get("woob_account_id")]
+        days_list = [a["consent_days_left"] for a in linked_accounts if a.get("consent_days_left") is not None]
+        woob_min_days_left = min(days_list) if days_list else None
+        woob_needs_renewal = any(
+            a.get("sync_status") in ("expired", "error")
+            or (a.get("consent_days_left") is not None and a["consent_days_left"] < 10)
+            for a in linked_accounts
+        )
+        woob_backend_configured = woob_sync.get_backend_config_status().get("configured", False)
         today = date.today()
         return {
             "nav_accounts": accounts,
@@ -875,6 +885,10 @@ def create_app(db_path: str | None = None) -> Flask:
             "account_type_labels": ACCOUNT_TYPE_LABELS,
             "frequency_labels": FREQUENCY_LABELS,
             "french_months": FRENCH_MONTHS,
+            "woob_has_linked": bool(linked_accounts),
+            "woob_needs_renewal": woob_needs_renewal,
+            "woob_min_days_left": woob_min_days_left,
+            "woob_backend_configured": woob_backend_configured,
         }
 
     # ------------------------------------------------------------------
@@ -1629,6 +1643,170 @@ def create_app(db_path: str | None = None) -> Flask:
         if result.primary_account_id:
             return redirect(url_for("transactions", account_id=result.primary_account_id))
         return redirect(url_for("dashboard"))
+
+    # ------------------------------------------------------------------
+    # Woob Banking Synchronization & DSP2 Renewal ("Renew Account")
+    # ------------------------------------------------------------------
+    @app.route("/bank-connect")
+    def bank_connect():
+        backend_status = woob_sync.get_backend_config_status()
+        discovered = woob_sync.load_discovered_accounts()
+        renewal_state = woob_sync.renewal_manager.get_status()
+        if renewal_state.get("accounts_found"):
+            discovered = renewal_state["accounts_found"]
+
+        with db_session(app.config["DATABASE"]) as conn:
+            accounts = get_accounts_with_balances(conn, include_archived=False)
+
+        linked_by_woob = {
+            a["woob_account_id"]: a
+            for a in accounts
+            if a.get("woob_account_id")
+        }
+        return render_template(
+            "bank_connect.html",
+            ca_websites=woob_sync.CA_REGIONAL_WEBSITES,
+            backend_status=backend_status,
+            discovered_accounts=discovered,
+            accounts=accounts,
+            linked_by_woob=linked_by_woob,
+            renewal_state=renewal_state,
+        )
+
+    @app.route("/bank/configure", methods=["POST"])
+    def bank_configure():
+        website = (request.form.get("website") or "").strip()
+        login = (request.form.get("login") or "").strip()
+        password = (request.form.get("password") or "").strip()
+
+        try:
+            woob_sync.configure_cragr_backend(website, login, password)
+            flash(
+                "Identifiants Crédit Agricole enregistrés dans ./woob_data/backends (permissions 0600). "
+                "Cliquez sur « Renew Account » pour effectuer l'appairage SécuriPass.",
+                "success",
+            )
+        except Exception as exc:
+            flash(f"Erreur de configuration bancaire : {exc}", "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/link", methods=["POST"])
+    def bank_link():
+        woob_id = (request.form.get("woob_account_id") or "").strip()
+        woob_label = (request.form.get("woob_label") or "").strip() or "Compte Crédit Agricole"
+        woob_number = (request.form.get("woob_number") or "").strip()
+        target_account_id = _safe_int(request.form.get("account_id"))
+        create_new = request.form.get("create_new") == "1"
+
+        if not woob_id:
+            flash("Identifiant Woob manquant.", "danger")
+            return redirect(url_for("bank_connect"))
+
+        expiry_iso = (date.today() + timedelta(days=90)).isoformat()
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                # Detach if previously linked elsewhere
+                conn.execute(
+                    "UPDATE accounts SET woob_account_id = NULL WHERE woob_account_id = ?",
+                    (woob_id,),
+                )
+                if create_new or not target_account_id:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO accounts (
+                            name, bank_name, account_number, account_type, currency,
+                            initial_balance, color, woob_account_id, consent_expires_at, sync_status
+                        )
+                        VALUES (?, 'Crédit Agricole', ?, 'checking', 'EUR', 0.0, '#198754', ?, ?, 'ok')
+                        """,
+                        (woob_label, woob_number, woob_id, expiry_iso),
+                    )
+                    linked_name = woob_label
+                    linked_id = cursor.lastrowid
+                else:
+                    row = conn.execute("SELECT name FROM accounts WHERE id = ?", (target_account_id,)).fetchone()
+                    if not row:
+                        flash("Compte PyMoney introuvable.", "danger")
+                        return redirect(url_for("bank_connect"))
+                    conn.execute(
+                        """
+                        UPDATE accounts
+                        SET woob_account_id = ?,
+                            account_number = CASE WHEN account_number = '' THEN ? ELSE account_number END,
+                            consent_expires_at = COALESCE(consent_expires_at, ?),
+                            sync_status = 'ok',
+                            sync_error = NULL
+                        WHERE id = ?
+                        """,
+                        (woob_id, woob_number, expiry_iso, target_account_id),
+                    )
+                    linked_name = row["name"]
+                    linked_id = target_account_id
+            flash(f"Compte Woob « {woob_label} » rattaché à « {linked_name} » (ID {linked_id}).", "success")
+        except Exception as exc:
+            flash(f"Erreur lors du rattachement du compte : {exc}", "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/unlink/<int:account_id>", methods=["POST"])
+    def bank_unlink(account_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute("SELECT name FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if row:
+                conn.execute(
+                    """
+                    UPDATE accounts
+                    SET woob_account_id = NULL, consent_expires_at = NULL, last_synced_at = NULL,
+                        sync_status = 'ok', sync_error = NULL
+                    WHERE id = ?
+                    """,
+                    (account_id,),
+                )
+                flash(f"Liaison Woob supprimée pour « {row['name']} ».", "info")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/sync", methods=["POST"])
+    def bank_sync():
+        result = woob_sync.sync_all_accounts(app.config["DATABASE"])
+        if result.status == "ok":
+            flash(result.message, "success" if result.imported_count > 0 else "info")
+        elif result.status == "expired":
+            flash(
+                f"Authentification forte DSP2 / SécuriPass requise : {result.message} "
+                "Cliquez sur « Renew Account » pour renouveler l'accès.",
+                "warning",
+            )
+        else:
+            flash(f"Erreur de synchronisation Woob : {result.message}", "danger")
+        return _safe_redirect("dashboard")
+
+    @app.route("/bank/renew", methods=["POST"])
+    def bank_renew():
+        run_update = True
+        if request.is_json and request.json is not None:
+            run_update = bool(request.json.get("run_update", True))
+        elif "run_update" in request.form:
+            run_update = request.form.get("run_update") not in ("0", "false", "False")
+
+        status = woob_sync.renewal_manager.start_renewal(
+            db_path=app.config["DATABASE"],
+            run_update=run_update,
+        )
+        return jsonify(status), 202
+
+    @app.route("/bank/renew/status")
+    def bank_renew_status():
+        return jsonify(woob_sync.renewal_manager.get_status())
+
+    @app.route("/bank/renew/otp", methods=["POST"])
+    def bank_renew_otp():
+        if request.is_json and request.json is not None:
+            code = str(request.json.get("code") or "")
+        else:
+            code = str(request.form.get("code") or "")
+        accepted = woob_sync.renewal_manager.submit_otp(code)
+        if not accepted:
+            return jsonify({"ok": False, "error": "Aucun code OTP attendu actuellement."}), 400
+        return jsonify({"ok": True})
 
     # ------------------------------------------------------------------
     # Recurring Schedules (Mensualités)

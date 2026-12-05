@@ -145,6 +145,8 @@
           <td>
             {% if tx.source == 'ofx' %}
               <span class="badge text-bg-info">OFX</span>
+            {% elif tx.source == 'woob' %}
+              <span class="badge text-bg-success">Woob</span>
             {% elif tx.source == 'recurring' %}
               <span class="badge text-bg-primary">Mensualité</span>
             {% elif tx.source == 'transfer' %}

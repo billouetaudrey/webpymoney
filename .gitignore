@@ -5,6 +5,7 @@
 *.sqlite
 *.sqlite3
 data/
+woob_data/
 
 # Relevés bancaires et exports personnels
 *.ofx

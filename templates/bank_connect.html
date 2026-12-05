@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+{% block title %}Connexion bancaire{% endblock %}
+{% block page_heading %}Synchronisation bancaire automatique (Woob / Crédit Agricole){% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <!-- Credentials & Pairing Card -->
+  <div class="col-lg-5">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-key me-2 text-primary"></i>Identifiants Crédit Agricole (module <code>cragr</code>)</h2>
+        {% if backend_status.configured %}
+          <span class="badge text-bg-success">Configuré</span>
+        {% else %}
+          <span class="badge text-bg-secondary">Non configuré</span>
+        {% endif %}
+      </div>
+
+      <p class="small text-body-secondary">
+        Les identifiants sont stockés localement dans <code>./woob_data/backends</code> (permissions <code>0600</code>) ou lus depuis votre fichier <code>.env</code>.
+      </p>
+
+      <form method="post" action="{{ url_for('bank_configure') }}" class="row g-3">
+        <div class="col-12">
+          <label class="form-label">Caisse régionale Crédit Agricole *</label>
+          <select name="website" class="form-select" required>
+            {% for site_val, site_label in ca_websites %}
+              <option value="{{ site_val }}" {% if backend_status.website == site_val %}selected{% endif %}>
+                {{ site_label }}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Identifiant (11 chiffres) *</label>
+          <input type="text" name="login" class="form-control" value="{{ backend_status.login }}" placeholder="01234567890" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Code personnel (6 chiffres) *</label>
+          <input type="password" name="password" class="form-control" placeholder="••••••" autocomplete="new-password" required>
+        </div>
+        <div class="col-12 d-flex flex-wrap gap-2">
+          <button type="submit" class="btn btn-primary btn-sm">
+            <i class="bi bi-save me-1"></i>Enregistrer les identifiants
+          </button>
+          <button type="button"
+            class="btn btn-sm js-renew-account-btn {% if woob_needs_renewal %}btn-danger{% else %}btn-warning{% endif %}"
+            {% if not backend_status.configured %}disabled title="Enregistrez d'abord vos identifiants"{% endif %}>
+            <i class="bi bi-shield-lock me-1"></i>Renew Account (SécuriPass)
+          </button>
+        </div>
+      </form>
+
+      <hr class="my-4">
+      <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
+        <div class="small text-body-secondary">
+          <i class="bi bi-terminal me-1"></i>Planification CLI : <code>python sync_bank.py</code>
+        </div>
+        <form method="post" action="{{ url_for('bank_sync') }}">
+          <button type="submit" class="btn btn-sm btn-outline-info" {% if not backend_status.configured %}disabled{% endif %}>
+            <i class="bi bi-arrow-repeat me-1"></i>Synchroniser maintenant
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Discovered Woob Accounts & Linking -->
+  <div class="col-lg-7">
+    <div class="card p-3 mb-4">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-link-45deg me-2 text-success"></i>Comptes détectés par Woob</h2>
+        <small class="text-body-secondary">{{ discovered_accounts|length }} compte(s) détecté(s)</small>
+      </div>
+
+      {% if discovered_accounts %}
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr class="small text-body-secondary">
+              <th>Compte banque</th>
+              <th class="text-end">Solde banque</th>
+              <th>Rattacher à WebPyMoney</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for wacc in discovered_accounts %}
+            {% set linked = linked_by_woob.get(wacc.woob_id) %}
+            <tr>
+              <td>
+                <div class="fw-medium">{{ wacc.label }}</div>
+                <small class="text-body-secondary"><code>{{ wacc.woob_id }}</code></small>
+              </td>
+              <td class="text-end fw-semibold tabular-nums text-nowrap">{{ wacc.balance | eur }}</td>
+              <td>
+                {% if linked %}
+                  <div class="d-flex align-items-center justify-content-between gap-2">
+                    <span class="badge text-bg-success">
+                      <i class="bi bi-check-circle me-1"></i>Lié à « {{ linked.name }} »
+                    </span>
+                    <form method="post" action="{{ url_for('bank_unlink', account_id=linked.id) }}" class="d-inline">
+                      <button type="submit" class="btn btn-sm btn-outline-secondary" title="Dissocier">
+                        <i class="bi bi-link-45deg"></i> Dissocier
+                      </button>
+                    </form>
+                  </div>
+                {% else %}
+                  <form method="post" action="{{ url_for('bank_link') }}" class="d-flex flex-wrap gap-1 align-items-center">
+                    <input type="hidden" name="woob_account_id" value="{{ wacc.woob_id }}">
+                    <input type="hidden" name="woob_label" value="{{ wacc.label }}">
+                    <input type="hidden" name="woob_number" value="{{ wacc.number }}">
+                    <select name="account_id" class="form-select form-select-sm" style="max-width: 180px;">
+                      <option value="">+ Créer nouveau compte</option>
+                      {% for acc in accounts %}
+                        <option value="{{ acc.id }}">{{ acc.name }}</option>
+                      {% endfor %}
+                    </select>
+                    <button type="submit" class="btn btn-sm btn-primary">Rattacher</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="text-center text-body-secondary py-4">
+        <i class="bi bi-shield-check fs-2 d-block mb-2"></i>
+        Enregistrez vos identifiants puis cliquez sur <strong>Renew Account (SécuriPass)</strong> pour découvrir et rattacher vos comptes bancaires.
+      </div>
+      {% endif %}
+    </div>
+
+    <!-- Linked Accounts Sync Status -->
+    <div class="card p-3">
+      <h2 class="h6 fw-semibold mb-3"><i class="bi bi-activity me-2 text-info"></i>État de synchronisation des comptes liés</h2>
+      {% set linked_list = accounts | selectattr("woob_account_id") | list %}
+      {% if linked_list %}
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr class="small text-body-secondary">
+              <th>Compte</th>
+              <th>Statut</th>
+              <th>Expiration DSP2</th>
+              <th>Dernière synchro</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for acc in linked_list %}
+            <tr>
+              <td class="fw-medium">{{ acc.name }}</td>
+              <td>
+                {% if acc.sync_status == 'expired' %}
+                  <span class="badge text-bg-danger">SécuriPass expiré</span>
+                {% elif acc.sync_status == 'error' %}
+                  <span class="badge text-bg-danger">Erreur</span>
+                {% else %}
+                  <span class="badge text-bg-success">OK</span>
+                {% endif %}
+                {% if acc.sync_error %}
+                  <small class="text-danger d-block">{{ acc.sync_error }}</small>
+                {% endif %}
+              </td>
+              <td class="small tabular-nums">
+                {% if acc.consent_expires_at %}
+                  {{ acc.consent_expires_at | date_fr }}
+                  {% if acc.consent_days_left is not none %}
+                    ({{ acc.consent_days_left }} j)
+                  {% endif %}
+                {% else %}—{% endif %}
+              </td>
+              <td class="small text-body-secondary tabular-nums">
+                {{ acc.last_synced_at[:16].replace('T', ' ') if acc.last_synced_at else 'Jamais' }}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="small text-body-secondary mb-0">Aucun compte WebPyMoney n'est encore lié à Woob.</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

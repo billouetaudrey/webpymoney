@@ -115,6 +115,16 @@
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bank me-2 text-primary"></i>Comptes bancaires</h2>
     <div class="d-flex flex-wrap gap-2">
+      <form method="post" action="{{ url_for('bank_sync') }}" class="d-inline">
+        <button type="submit" class="btn btn-sm btn-outline-info" title="Synchroniser les comptes liés via Woob">
+          <i class="bi bi-arrow-repeat me-1"></i>Synchroniser
+        </button>
+      </form>
+      <button type="button"
+        class="btn btn-sm js-renew-account-btn {% if woob_needs_renewal %}btn-danger{% else %}btn-outline-warning{% endif %}"
+        title="Renouveler la connexion bancaire DSP2 / SécuriPass (90 jours)">
+        <i class="bi bi-shield-lock me-1"></i>Renew Account
+      </button>
       <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
         <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (.qif)
       </button>
@@ -188,6 +198,22 @@
             <small class="text-body-secondary tabular-nums d-block">Pointé : {{ acc.reconciled_balance | eur }}</small>
             {% if acc.future_amount %}
               <small class="text-info tabular-nums d-block">À venir : {{ acc.future_amount | eur(true) }}</small>
+            {% endif %}
+            {% if acc.woob_account_id %}
+              <div class="mt-1 d-flex flex-wrap align-items-center gap-1">
+                {% if acc.sync_status == 'expired' %}
+                  <span class="badge text-bg-danger" title="{{ acc.sync_error or 'SécuriPass expiré' }}">SécuriPass expiré</span>
+                {% elif acc.sync_status == 'error' %}
+                  <span class="badge text-bg-danger" title="{{ acc.sync_error or 'Erreur de synchro' }}">Erreur synchro</span>
+                {% elif acc.consent_days_left is not none %}
+                  <span class="badge {% if acc.consent_days_left < 10 %}text-bg-warning{% else %}text-bg-success-subtle text-success{% endif %}">
+                    DSP2 : {{ acc.consent_days_left }} j
+                  </span>
+                {% endif %}
+                {% if acc.last_synced_at %}
+                  <small class="text-body-secondary">Synchro : {{ acc.last_synced_at[:16].replace('T', ' ') }}</small>
+                {% endif %}
+              </div>
             {% endif %}
           </div>
           <div class="d-flex align-items-center gap-1">

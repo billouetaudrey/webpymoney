@@ -133,6 +133,14 @@
           <i class="bi bi-tags me-2"></i>Catégories &amp; Budgets
         </a>
       </li>
+      <li class="nav-item">
+        <a class="nav-link d-flex justify-content-between align-items-center {% if request.endpoint == 'bank_connect' %}active{% endif %}" href="{{ url_for('bank_connect') }}">
+          <span><i class="bi bi-bank2 me-2"></i>Connexion bancaire</span>
+          {% if woob_needs_renewal %}
+            <span class="badge text-bg-warning rounded-pill">!</span>
+          {% endif %}
+        </a>
+      </li>
     </ul>
 
     <div class="d-flex align-items-center justify-content-between px-1 mb-2">
@@ -255,6 +263,14 @@
           <li class="nav-item">
             <a class="nav-link {% if request.endpoint == 'categories' %}active{% endif %}" href="{{ url_for('categories') }}">
               <i class="bi bi-tags me-2"></i>Catégories &amp; Budgets
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link d-flex justify-content-between align-items-center {% if request.endpoint == 'bank_connect' %}active{% endif %}" href="{{ url_for('bank_connect') }}">
+              <span><i class="bi bi-bank2 me-2"></i>Connexion bancaire</span>
+              {% if woob_needs_renewal %}
+                <span class="badge text-bg-warning rounded-pill">!</span>
+              {% endif %}
             </a>
           </li>
         </ul>
@@ -623,6 +639,52 @@
   </div>
 </div>
 
+<!-- Modal: Renew Account (Woob DSP2 / SécuriPass) -->
+<div class="modal fade" id="modalRenewAccount" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">
+          <i class="bi bi-shield-lock me-2 text-primary"></i>Renew Account — Validation DSP2 / SécuriPass
+        </h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="d-flex align-items-center gap-3 mb-3">
+          <div id="renewSpinner" class="spinner-border text-primary flex-shrink-0" role="status"></div>
+          <div id="renewIconDone" class="d-none fs-3 flex-shrink-0"></div>
+          <div>
+            <div class="fw-semibold" id="renewStateTitle">Initialisation du renouvellement...</div>
+            <div class="small text-body-secondary" id="renewStateMessage">Préparation de la connexion Woob...</div>
+          </div>
+        </div>
+
+        <div id="renew2faBanner" class="alert alert-warning d-none small mb-3">
+          <i class="bi bi-phone-vibrate me-1"></i>
+          Ouvrez votre application bancaire mobile (<strong>Ma Banque</strong>) et validez la notification <strong>SécuriPass</strong>. Cette fenêtre se mettra à jour automatiquement.
+        </div>
+
+        <form id="renewOtpForm" class="d-none border rounded-3 p-3 bg-body-tertiary mb-3">
+          <label class="form-label small fw-semibold" id="renewOtpLabel">Code de sécurité (SMS / OTP)</label>
+          <div class="input-group input-group-sm">
+            <input type="text" id="renewOtpInput" class="form-control" placeholder="Saisissez le code reçu..." required>
+            <button type="submit" class="btn btn-primary">Valider</button>
+          </div>
+        </form>
+
+        <div id="renewErrorBanner" class="alert alert-danger d-none small mb-0"></div>
+        <div id="renewSuccessBanner" class="alert alert-success d-none small mb-0"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fermer</button>
+        <button type="button" class="btn btn-success d-none" id="renewReloadBtn" onclick="window.location.reload()">
+          <i class="bi bi-arrow-clockwise me-1"></i>Actualiser la page
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script>
   const pymoneyChartIds = [];
@@ -748,6 +810,128 @@
           document.getElementById("deleteAccountFromModalForm").submit();
         }
       });
+    }
+
+    // Woob "Renew Account" polling state machine
+    let renewPollTimer = null;
+    const renewModalEl = document.getElementById("modalRenewAccount");
+    const renewSpinner = document.getElementById("renewSpinner");
+    const renewIconDone = document.getElementById("renewIconDone");
+    const renewTitle = document.getElementById("renewStateTitle");
+    const renewMsg = document.getElementById("renewStateMessage");
+    const renew2fa = document.getElementById("renew2faBanner");
+    const renewOtpForm = document.getElementById("renewOtpForm");
+    const renewOtpLabel = document.getElementById("renewOtpLabel");
+    const renewOtpInput = document.getElementById("renewOtpInput");
+    const renewErr = document.getElementById("renewErrorBanner");
+    const renewOk = document.getElementById("renewSuccessBanner");
+    const renewReloadBtn = document.getElementById("renewReloadBtn");
+
+    function renderRenewStatus(data) {
+      if (!data) return;
+      const st = data.state || "idle";
+      const titles = {
+        updating_modules: "Mise à jour du module Crédit Agricole...",
+        connecting: "Connexion au serveur bancaire...",
+        waiting_2fa: "Validation SécuriPass requise",
+        waiting_otp: "Code de sécurité requis",
+        syncing: "Synchronisation des opérations...",
+        success: "Accès renouvelé pour 90 jours !",
+        error: "Échec du renouvellement"
+      };
+      renewTitle.textContent = titles[st] || "Renouvellement bancaire";
+      renewMsg.textContent = data.message || "";
+
+      const isWorking = ["updating_modules", "connecting", "waiting_2fa", "waiting_otp", "syncing"].includes(st);
+      renewSpinner.classList.toggle("d-none", !isWorking);
+      renewIconDone.classList.toggle("d-none", isWorking);
+      renew2fa.classList.toggle("d-none", st !== "waiting_2fa");
+      renewOtpForm.classList.toggle("d-none", st !== "waiting_otp");
+      renewErr.classList.toggle("d-none", st !== "error");
+      renewOk.classList.toggle("d-none", st !== "success");
+      renewReloadBtn.classList.toggle("d-none", st !== "success");
+
+      if (st === "waiting_otp") {
+        renewOtpLabel.textContent = data.otp_label || "Code de sécurité (SMS / OTP)";
+      } else if (st === "success") {
+        renewIconDone.innerHTML = '<i class="bi bi-check-circle-fill text-success"></i>';
+        renewOk.textContent = data.message || "Accès renouvelé pour 90 jours et opérations synchronisées !";
+        stopRenewPolling();
+      } else if (st === "error") {
+        renewIconDone.innerHTML = '<i class="bi bi-exclamation-triangle-fill text-danger"></i>';
+        renewErr.textContent = data.error || data.message || "Erreur inconnue.";
+        stopRenewPolling();
+      }
+    }
+
+    function stopRenewPolling() {
+      if (renewPollTimer) {
+        clearInterval(renewPollTimer);
+        renewPollTimer = null;
+      }
+    }
+
+    function startRenewPolling() {
+      stopRenewPolling();
+      renewPollTimer = setInterval(async () => {
+        try {
+          const resp = await fetch("/bank/renew/status");
+          if (resp.ok) {
+            const data = await resp.json();
+            renderRenewStatus(data);
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }, 2000);
+    }
+
+    document.querySelectorAll(".js-renew-account-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!renewModalEl) return;
+        const modal = bootstrap.Modal.getOrCreateInstance(renewModalEl);
+        modal.show();
+        renderRenewStatus({ state: "updating_modules", message: "Lancement du renouvellement Woob..." });
+        try {
+          const resp = await fetch("/bank/renew", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ run_update: true })
+          });
+          if (resp.ok) {
+            renderRenewStatus(await resp.json());
+          }
+        } catch (e) {
+          renderRenewStatus({ state: "error", error: String(e) });
+        }
+        startRenewPolling();
+      });
+    });
+
+    if (renewOtpForm) {
+      renewOtpForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const code = (renewOtpInput.value || "").trim();
+        if (!code) return;
+        try {
+          const resp = await fetch("/bank/renew/otp", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code })
+          });
+          if (resp.ok) {
+            renewOtpInput.value = "";
+            renewOtpForm.classList.add("d-none");
+            renewTitle.textContent = "Vérification du code en cours...";
+          }
+        } catch (err) {
+          console.error(err);
+        }
+      });
+    }
+
+    if (renewModalEl) {
+      renewModalEl.addEventListener("hidden.bs.modal", stopRenewPolling);
     }
   });
 </script>
