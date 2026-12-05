@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Mes comptes{% endblock %}
+{% block page_heading %}Gestion de tous les comptes{% endblock %}
+
+{% block content %}
+<!-- Summary KPIs -->
+<div class="row g-3 mb-4">
+  <div class="col-md-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Comptes enregistrés</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1">{{ accounts|length }}</div>
+      <small class="text-body-secondary">{{ active_count }} actif(s) · {{ archived_count }} archivé(s)</small>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Total des soldes de départ</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1">{{ total_initial | eur }}</div>
+      <small class="text-body-secondary">Comptes actifs et archivés</small>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Solde actuel global</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1 {% if total_current >= 0 %}text-success{% else %}text-danger{% endif %}">
+        {{ total_current | eur }}
+      </div>
+      <small class="text-body-secondary">Inclut toutes les opérations saisies/importées</small>
+    </div>
+  </div>
+</div>
+
+<!-- Accounts Management Table -->
+<div class="card p-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+      <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bank me-2 text-primary"></i>Tous les comptes bancaires</h2>
+      <small class="text-body-secondary">Modifiez directement le nom ou le solde de départ puis cliquez sur <i class="bi bi-check-lg text-primary"></i>, ou supprimez un compte.</small>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+        <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (.qif)
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
+        <i class="bi bi-plus-lg me-1"></i>Nouveau compte
+      </button>
+    </div>
+  </div>
+
+  {% if accounts %}
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead>
+        <tr class="small text-body-secondary">
+          <th style="width: 34px;"></th>
+          <th style="min-width: 210px;">Nom du compte</th>
+          <th>Banque / Type</th>
+          <th style="width: 155px;" class="text-end">Solde de départ (€)</th>
+          <th class="text-end">Solde actuel</th>
+          <th class="text-end">Opérations</th>
+          <th class="text-end" style="min-width: 175px;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for acc in accounts %}
+        <tr class="{% if acc.is_archived %}table-secondary opacity-75{% endif %}">
+          <td>
+            <span class="account-dot" style="background-color: {{ acc.color }};"></span>
+          </td>
+          <td>
+            <form id="form-acc-{{ acc.id }}" method="post" action="{{ url_for('update_account', account_id=acc.id) }}" class="d-none"></form>
+            <input type="text"
+              name="name"
+              form="form-acc-{{ acc.id }}"
+              value="{{ acc.name }}"
+              class="form-control form-control-sm fw-medium"
+              required>
+            {% if acc.is_archived %}
+              <span class="badge text-bg-secondary mt-1">Archivé</span>
+            {% endif %}
+          </td>
+          <td class="small">
+            <div>{{ acc.bank_name or '—' }}</div>
+            <span class="text-body-secondary">
+              {{ account_type_labels.get(acc.account_type, acc.account_type) }}
+              {% if acc.account_number %}· ••{{ acc.account_number[-4:] }}{% endif %}
+            </span>
+          </td>
+          <td>
+            <input type="text"
+              name="initial_balance"
+              form="form-acc-{{ acc.id }}"
+              value="{{ '%.2f'|format(acc.initial_balance) }}"
+              class="form-control form-control-sm text-end tabular-nums"
+              required>
+          </td>
+          <td class="text-end fw-semibold tabular-nums {% if acc.current_balance >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ acc.current_balance | eur }}
+          </td>
+          <td class="text-end tabular-nums">
+            <a href="{{ url_for('transactions', account_id=acc.id) }}" class="text-decoration-none">
+              {{ acc.transaction_count }} <i class="bi bi-box-arrow-up-right small"></i>
+            </a>
+          </td>
+          <td class="text-end text-nowrap">
+            <button type="submit"
+              form="form-acc-{{ acc.id }}"
+              class="btn btn-sm btn-primary"
+              title="Enregistrer nom et solde de départ">
+              <i class="bi bi-check-lg"></i>
+            </button>
+            <button type="button"
+              class="btn btn-sm btn-outline-secondary edit-account-btn"
+              data-bs-toggle="modal" data-bs-target="#modalEditAccount"
+              data-id="{{ acc.id }}"
+              data-name="{{ acc.name }}"
+              data-bank="{{ acc.bank_name }}"
+              data-number="{{ acc.account_number }}"
+              data-type="{{ acc.account_type }}"
+              data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
+              data-color="{{ acc.color }}"
+              title="Modifier tous les détails (banque, type, couleur...)">
+              <i class="bi bi-sliders"></i>
+            </button>
+            <form method="post" action="{{ url_for('toggle_archive_account', account_id=acc.id) }}" class="d-inline">
+              <button type="submit" class="btn btn-sm btn-outline-secondary" title="{% if acc.is_archived %}Réactiver{% else %}Archiver{% endif %}">
+                <i class="bi bi-archive"></i>
+              </button>
+            </form>
+            <form method="post"
+              action="{{ url_for('delete_account', account_id=acc.id) }}"
+              class="d-inline"
+              onsubmit="return confirm('Supprimer définitivement le compte « {{ acc.name }} » et ses {{ acc.transaction_count }} opération(s) ?');">
+              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer ce compte">
+                <i class="bi bi-trash"></i>
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="text-center text-body-secondary py-5">
+    <i class="bi bi-bank fs-1 d-block mb-2"></i>
+    <p class="mb-3">Aucun compte bancaire enregistré.</p>
+    <div class="d-flex justify-content-center gap-2 flex-wrap">
+      <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+        <i class="bi bi-box-arrow-in-down me-1"></i>Importer depuis Money (.qif)
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
+        <i class="bi bi-plus-lg me-1"></i>Créer un compte
+      </button>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

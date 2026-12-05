@@ -1,0 +1,28 @@
+# Bases de données et données personnelles
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+
+# Relevés bancaires et exports personnels
+*.ofx
+*.OFX
+*.qfx
+*.QFX
+*.qif
+*.QIF
+*.csv
+!exemple_mensualites.csv
+
+# Environnements Python et caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.env
+.DS_Store

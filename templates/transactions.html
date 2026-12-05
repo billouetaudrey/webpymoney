@@ -1,0 +1,342 @@
+{% extends "base.html" %}
+{% block title %}Opérations{% endblock %}
+{% block page_heading %}Registre des opérations{% endblock %}
+
+{% block content %}
+<!-- Top Actions & Filters -->
+<div class="card p-3 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div class="d-flex flex-wrap gap-2">
+      <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalNewTransaction">
+        <i class="bi bi-plus-lg me-1"></i>Ajouter une opération
+      </button>
+      <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTransfer">
+        <i class="bi bi-arrow-left-right me-1"></i>Virement interne
+      </button>
+      <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
+        <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
+      </button>
+      <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+        <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (QIF)
+      </button>
+      {% if filters.account_id %}
+        {% for acc in accounts if acc.id == filters.account_id %}
+        <button type="button" class="btn btn-outline-secondary btn-sm edit-account-btn"
+          data-bs-toggle="modal" data-bs-target="#modalEditAccount"
+          data-id="{{ acc.id }}"
+          data-name="{{ acc.name }}"
+          data-bank="{{ acc.bank_name }}"
+          data-number="{{ acc.account_number }}"
+          data-type="{{ acc.account_type }}"
+          data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
+          data-color="{{ acc.color }}">
+          <i class="bi bi-pencil me-1"></i>Renommer « {{ acc.name }} »
+        </button>
+        {% endfor %}
+      {% endif %}
+    </div>
+
+    <div class="d-flex flex-wrap gap-3 small tabular-nums">
+      <span><strong>{{ transactions|length }}</strong> opération(s)</span>
+      <span class="text-success">Revenus : <strong>+{{ filtered_income | eur }}</strong></span>
+      <span class="text-danger">Dépenses : <strong>-{{ filtered_expense | eur }}</strong></span>
+      <span class="{% if filtered_net >= 0 %}text-success{% else %}text-danger{% endif %}">
+        Net : <strong>{{ filtered_net | eur(true) }}</strong>
+      </span>
+    </div>
+  </div>
+
+  <form method="get" action="{{ url_for('transactions') }}" class="row g-2 align-items-end">
+    <div class="col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Compte</label>
+      <select name="account_id" class="form-select form-select-sm">
+        <option value="">Tous les comptes</option>
+        {% for acc in accounts %}
+          <option value="{{ acc.id }}" {% if filters.account_id == acc.id %}selected{% endif %}>{{ acc.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Catégorie</label>
+      <select name="category_id" class="form-select form-select-sm">
+        <option value="">Toutes</option>
+        {% for cat in categories %}
+          <option value="{{ cat.id }}" {% if filters.category_id == cat.id %}selected{% endif %}>{{ cat.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Type</label>
+      <select name="tx_type" class="form-select form-select-sm">
+        <option value="all" {% if filters.tx_type == 'all' %}selected{% endif %}>Tous</option>
+        <option value="expense" {% if filters.tx_type == 'expense' %}selected{% endif %}>Dépenses</option>
+        <option value="income" {% if filters.tx_type == 'income' %}selected{% endif %}>Revenus</option>
+        <option value="transfer" {% if filters.tx_type == 'transfer' %}selected{% endif %}>Virements</option>
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Mois</label>
+      <input type="month" name="month" class="form-control form-control-sm" value="{{ filters.month }}">
+    </div>
+    <div class="col-6 col-md-1">
+      <label class="form-label small text-body-secondary mb-1">Pointage</label>
+      <select name="reconciled" class="form-select form-select-sm">
+        <option value="all" {% if filters.reconciled == 'all' %}selected{% endif %}>Tous</option>
+        <option value="yes" {% if filters.reconciled == 'yes' %}selected{% endif %}>Pointés</option>
+        <option value="no" {% if filters.reconciled == 'no' %}selected{% endif %}>À pointer</option>
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Recherche</label>
+      <input type="text" name="q" class="form-control form-control-sm" value="{{ filters.q }}" placeholder="Libellé ou note...">
+    </div>
+    <div class="col-md-1 d-flex gap-1">
+      <button type="submit" class="btn btn-primary btn-sm flex-grow-1" title="Filtrer">
+        <i class="bi bi-funnel"></i>
+      </button>
+      <a href="{{ url_for('transactions') }}" class="btn btn-outline-secondary btn-sm" title="Réinitialiser">
+        <i class="bi bi-x-lg"></i>
+      </a>
+    </div>
+  </form>
+</div>
+
+<!-- Transactions Table -->
+<div class="card p-3 mb-4">
+  {% if transactions %}
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead>
+        <tr class="small text-body-secondary">
+          <th style="width:42px;" title="Rapprochement bancaire">R</th>
+          <th>Date</th>
+          <th>Compte</th>
+          <th>Tiers / Libellé</th>
+          <th>Catégorie</th>
+          <th>Origine</th>
+          <th class="text-end">Montant</th>
+          <th class="text-end" style="width:95px;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for tx in transactions %}
+        <tr>
+          <td>
+            <button type="button"
+              class="btn btn-sm rounded-circle reconcile-btn {% if tx.is_reconciled %}btn-success{% else %}btn-outline-secondary{% endif %}"
+              data-tx-id="{{ tx.id }}"
+              title="{% if tx.is_reconciled %}Opération pointée (cliquer pour annuler){% else %}Marquer comme pointée{% endif %}">
+              <i class="bi {% if tx.is_reconciled %}bi-check-lg{% else %}bi-circle{% endif %}"></i>
+            </button>
+          </td>
+          <td class="text-nowrap small tabular-nums">{{ tx.date | date_fr }}</td>
+          <td class="small">{{ tx.account_name }}</td>
+          <td>
+            <div class="fw-medium">{{ tx.payee }}</div>
+            {% if tx.memo %}
+              <small class="text-body-secondary d-block">{{ tx.memo }}</small>
+            {% endif %}
+          </td>
+          <td>
+            <span class="badge rounded-pill" style="background-color: {{ tx.category_color }}22; color: {{ tx.category_color }};">
+              <i class="bi {{ tx.category_icon }} me-1"></i>{{ tx.category_name }}
+            </span>
+          </td>
+          <td>
+            {% if tx.source == 'ofx' %}
+              <span class="badge text-bg-info">OFX</span>
+            {% elif tx.source == 'recurring' %}
+              <span class="badge text-bg-primary">Mensualité</span>
+            {% elif tx.source == 'transfer' %}
+              <span class="badge text-bg-secondary">Virement</span>
+            {% else %}
+              <span class="badge text-bg-light border text-body">Manuel</span>
+            {% endif %}
+          </td>
+          <td class="text-end fw-semibold tabular-nums text-nowrap {% if tx.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ tx.amount | eur(true) }}
+          </td>
+          <td class="text-end text-nowrap">
+            {% if tx.source != 'transfer' %}
+            <button type="button" class="btn btn-sm btn-outline-secondary edit-tx-btn"
+              data-bs-toggle="modal" data-bs-target="#modalEditTransaction"
+              data-id="{{ tx.id }}"
+              data-account="{{ tx.account_id }}"
+              data-category="{{ tx.category_id or '' }}"
+              data-date="{{ tx.date }}"
+              data-payee="{{ tx.payee }}"
+              data-memo="{{ tx.memo }}"
+              data-sign="{% if tx.amount >= 0 %}income{% else %}expense{% endif %}"
+              data-amount="{{ '%.2f'|format(tx.amount|abs) }}"
+              data-reconciled="{{ tx.is_reconciled }}"
+              title="Modifier">
+              <i class="bi bi-pencil"></i>
+            </button>
+            {% endif %}
+            <form method="post" action="{{ url_for('delete_transaction', tx_id=tx.id) }}" class="d-inline" onsubmit="return confirm('Supprimer cette opération ?');">
+              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer">
+                <i class="bi bi-trash"></i>
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="text-center text-body-secondary py-5">
+    <i class="bi bi-receipt fs-1 d-block mb-2"></i>
+    Aucune opération ne correspond à vos critères.
+  </div>
+  {% endif %}
+</div>
+
+<!-- Recent OFX Imports History -->
+{% if recent_imports %}
+<div class="card p-3">
+  <h2 class="h6 fw-semibold mb-3"><i class="bi bi-file-earmark-check me-2 text-info"></i>Historique des imports OFX récents</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0 small">
+      <thead>
+        <tr class="text-body-secondary">
+          <th>Date d'import</th>
+          <th>Fichier</th>
+          <th>Compte</th>
+          <th>Encodage détecté</th>
+          <th class="text-end">Importées</th>
+          <th class="text-end">Doublons ignorés</th>
+          <th class="text-end">Solde relevé</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for imp in recent_imports %}
+        <tr>
+          <td class="tabular-nums">{{ imp.imported_at[:16].replace('T', ' ') }}</td>
+          <td class="fw-medium">{{ imp.filename }}</td>
+          <td>{{ imp.account_name }}</td>
+          <td><code>{{ imp.encoding_detected }}</code></td>
+          <td class="text-end text-success fw-semibold">{{ imp.imported_count }}</td>
+          <td class="text-end text-body-secondary">{{ imp.skipped_count }}</td>
+          <td class="text-end tabular-nums">
+            {% if imp.statement_balance is not none %}{{ imp.statement_balance | eur }}{% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<!-- Modal: Edit Transaction -->
+<div class="modal fade" id="modalEditTransaction" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="editTxForm" method="post">
+      <div class="modal-header">
+        <h5 class="modal-title">Modifier l'opération</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label">Type *</label>
+          <select name="tx_sign" id="editTxSign" class="form-select">
+            <option value="expense">Dépense (-)</option>
+            <option value="income">Revenu (+)</option>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Montant (€) *</label>
+          <input type="text" name="amount" id="editTxAmount" class="form-control" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Compte *</label>
+          <select name="account_id" id="editTxAccount" class="form-select" required>
+            {% for acc in accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Date *</label>
+          <input type="date" name="date" id="editTxDate" class="form-control" required>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Tiers / Libellé *</label>
+          <input type="text" name="payee" id="editTxPayee" class="form-control" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Catégorie</label>
+          <select name="category_id" id="editTxCategory" class="form-select">
+            <option value="">-- Non catégorisé --</option>
+            {% for cat in categories %}
+              <option value="{{ cat.id }}">{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Notes / Mémo</label>
+          <input type="text" name="memo" id="editTxMemo" class="form-control">
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="is_reconciled" id="editTxReconciled">
+            <label class="form-check-label" for="editTxReconciled">Rapprochée (pointée)</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll(".edit-tx-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset;
+        document.getElementById("editTxForm").action = `/transactions/${d.id}/update`;
+        document.getElementById("editTxAccount").value = d.account;
+        document.getElementById("editTxCategory").value = d.category || "";
+        document.getElementById("editTxDate").value = d.date;
+        document.getElementById("editTxPayee").value = d.payee;
+        document.getElementById("editTxMemo").value = d.memo || "";
+        document.getElementById("editTxSign").value = d.sign;
+        document.getElementById("editTxAmount").value = d.amount;
+        document.getElementById("editTxReconciled").checked = d.reconciled === "1";
+      });
+    });
+
+    document.querySelectorAll(".reconcile-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const txId = btn.dataset.txId;
+        try {
+          const resp = await fetch(`/transactions/${txId}/toggle-reconcile`, {
+            method: "POST",
+            headers: { "X-Requested-With": "XMLHttpRequest" }
+          });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          const icon = btn.querySelector("i");
+          if (data.is_reconciled) {
+            btn.classList.remove("btn-outline-secondary");
+            btn.classList.add("btn-success");
+            icon.className = "bi bi-check-lg";
+          } else {
+            btn.classList.remove("btn-success");
+            btn.classList.add("btn-outline-secondary");
+            icon.className = "bi bi-circle";
+          }
+        } catch (err) {
+          console.error(err);
+        }
+      });
+    });
+  });
+</script>
+{% endblock %}

@@ -1,0 +1,14 @@
+services:
+  webpymoney:
+    build: .
+    container_name: webpymoney
+    restart: unless-stopped
+    ports:
+      - "6100:6100"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=6100
+      - FLASK_DEBUG=0
+      - PYMONEY_DB_PATH=/app/data/pymoney.db
+    volumes:
+      - ./data:/app/data

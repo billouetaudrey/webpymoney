@@ -1,0 +1,2077 @@
+"""WebPyMoney - Personal finance & multi-account web application inspired by Microsoft Money."""
+
+from __future__ import annotations
+
+import calendar
+import json
+import os
+import sqlite3
+import uuid
+from datetime import date, datetime, timedelta
+from typing import Any
+
+import pandas as pd
+import plotly.graph_objects as go
+from flask import (
+    Flask,
+    Response,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
+from plotly.utils import PlotlyJSONEncoder
+
+from database import (
+    DEFAULT_DB_PATH,
+    db_session,
+    get_accounts_with_balances,
+    get_categories,
+    init_db,
+)
+from services.ofx_importer import import_ofx_file
+from services.qif_importer import import_qif_file
+from services.recurring_io import (
+    export_recurring_csv,
+    generate_recurring_template_csv,
+    import_recurring_csv,
+)
+from services.scheduler import (
+    FREQUENCY_LABELS,
+    get_upcoming_occurrences,
+    parse_iso_date,
+    process_due_recurring,
+)
+
+FRENCH_MONTHS = [
+    "",
+    "Janvier",
+    "Février",
+    "Mars",
+    "Avril",
+    "Mai",
+    "Juin",
+    "Juillet",
+    "Août",
+    "Septembre",
+    "Octobre",
+    "Novembre",
+    "Décembre",
+]
+
+FRENCH_MONTHS_SHORT = [
+    "",
+    "Jan",
+    "Fév",
+    "Mar",
+    "Avr",
+    "Mai",
+    "Juin",
+    "Juil",
+    "Août",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Déc",
+]
+
+ACCOUNT_TYPE_LABELS = {
+    "checking": "Compte courant",
+    "savings": "Épargne / Livret",
+    "credit": "Carte / Crédit",
+    "cash": "Espèces",
+    "investment": "Placements",
+}
+
+MONTHLY_EQUIVALENT_FACTORS = {
+    "weekly": 52.0 / 12.0,
+    "biweekly": 26.0 / 12.0,
+    "monthly": 1.0,
+    "quarterly": 1.0 / 3.0,
+    "yearly": 1.0 / 12.0,
+    "biennial": 1.0 / 24.0,
+}
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    """Parse a float from form input accepting French comma decimal separator."""
+    if value is None:
+        return default
+    text = str(value).strip().replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    if not text:
+        return default
+    try:
+        return round(float(text), 2)
+    except ValueError:
+        return default
+
+
+def _safe_int(value: Any, default: int | None = None) -> int | None:
+    """Parse an integer safely from query or form parameters."""
+    if value is None or str(value).strip() == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_redirect(fallback_endpoint: str, **values: Any):
+    """Redirect to referrer if it belongs to the same host, else fallback endpoint."""
+    next_url = request.form.get("next") or request.referrer
+    if next_url and next_url.startswith("/") and not next_url.startswith("//"):
+        return redirect(next_url)
+    return redirect(url_for(fallback_endpoint, **values))
+
+
+def _load_transactions_df(
+    conn: sqlite3.Connection,
+    account_id: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Load transactions joined with category & account metadata into a Pandas DataFrame."""
+    clauses = ["a.is_archived = 0"]
+    params: list[Any] = []
+    if account_id is not None:
+        clauses.append("t.account_id = ?")
+        params.append(account_id)
+    if start_date:
+        clauses.append("t.date >= ?")
+        params.append(start_date)
+    if end_date:
+        clauses.append("t.date <= ?")
+        params.append(end_date)
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            t.id,
+            t.account_id,
+            t.category_id,
+            t.date,
+            t.payee,
+            t.memo,
+            t.amount,
+            t.source,
+            t.transfer_group_id,
+            t.is_reconciled,
+            a.name AS account_name,
+            COALESCE(c.name, 'Non catégorisé') AS category_name,
+            COALESCE(c.type, CASE WHEN t.amount >= 0 THEN 'income' ELSE 'expense' END) AS category_type,
+            COALESCE(c.color, '#6c757d') AS category_color
+        FROM transactions t
+        JOIN accounts a ON a.id = t.account_id
+        LEFT JOIN categories c ON c.id = t.category_id
+        WHERE {' AND '.join(clauses)}
+        ORDER BY t.date ASC, t.id ASC
+        """,
+        params,
+    ).fetchall()
+
+    columns = [
+        "id",
+        "account_id",
+        "category_id",
+        "date",
+        "payee",
+        "memo",
+        "amount",
+        "source",
+        "transfer_group_id",
+        "is_reconciled",
+        "account_name",
+        "category_name",
+        "category_type",
+        "category_color",
+    ]
+    if not rows:
+        df = pd.DataFrame(columns=columns)
+        df["date_dt"] = pd.to_datetime(df["date"])
+        df["amount"] = pd.Series(dtype="float64")
+        df["is_transfer"] = pd.Series(dtype="bool")
+        return df
+
+    df = pd.DataFrame([dict(r) for r in rows], columns=columns)
+    df["date_dt"] = pd.to_datetime(df["date"])
+    df["amount"] = df["amount"].astype(float)
+    df["is_transfer"] = (df["source"] == "transfer") | (df["category_type"] == "transfer")
+    return df
+
+
+def _figure_to_json(fig: go.Figure) -> str:
+    """Serialize a Plotly Figure to JSON for client-side Plotly.js rendering."""
+    return json.dumps(fig.to_plotly_json(), cls=PlotlyJSONEncoder)
+
+
+def _base_layout(title: str = "", height: int = 340) -> dict[str, Any]:
+    """Return consistent transparent-background Plotly layout settings."""
+    return {
+        "title": {"text": title, "font": {"size": 14}},
+        "height": height,
+        "margin": {"l": 48, "r": 20, "t": 44 if title else 24, "b": 42},
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "hovermode": "x unified",
+        "legend": {
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.02,
+            "xanchor": "right",
+            "x": 1,
+        },
+        "xaxis": {"showgrid": False, "zeroline": False},
+        "yaxis": {"gridcolor": "rgba(128,128,128,0.18)", "zerolinecolor": "rgba(128,128,128,0.35)"},
+    }
+
+
+def _parse_user_date(raw: str) -> date | None:
+    """Parse a user-supplied date in ISO (YYYY-MM-DD) or French (DD/MM/YYYY) format."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _add_months_to_date(base: date, months: int) -> date:
+    """Return last day of the month that is `months` months ahead of `base`."""
+    total_m = (base.year * 12 + (base.month - 1)) + months
+    y = total_m // 12
+    m = (total_m % 12) + 1
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def _build_annual_chart(
+    conn: sqlite3.Connection,
+    df_year: pd.DataFrame,
+    year: int,
+    account_id: int | None,
+) -> tuple[str, float, float, float]:
+    """Build annual 12-month Income vs Expense chart combining actuals and recurring projections."""
+    months = list(range(1, 13))
+    labels = [FRENCH_MONTHS_SHORT[m] for m in months]
+    today = date.today()
+
+    incomes_map = {m: 0.0 for m in months}
+    expenses_map = {m: 0.0 for m in months}
+
+    if not df_year.empty:
+        non_transfer = df_year[~df_year["is_transfer"]].copy()
+        non_transfer["month"] = non_transfer["date_dt"].dt.month
+        for m, val in non_transfer[non_transfer["amount"] > 0].groupby("month")["amount"].sum().items():
+            incomes_map[int(m)] += float(val)
+        for m, val in non_transfer[non_transfer["amount"] < 0].groupby("month")["amount"].sum().abs().items():
+            expenses_map[int(m)] += float(val)
+
+    has_projection = False
+    if year >= today.year:
+        proj_start = max(today + timedelta(days=1), date(year, 1, 1))
+        proj_end = date(year, 12, 31)
+        if proj_start <= proj_end:
+            upcoming_year = get_upcoming_occurrences(
+                conn,
+                start_date=proj_start,
+                end_date=proj_end,
+                account_id=account_id,
+            )
+            if upcoming_year:
+                has_projection = True
+                for occ in upcoming_year:
+                    occ_m = int(occ["date"][5:7])
+                    amt = float(occ["amount"])
+                    if amt >= 0:
+                        incomes_map[occ_m] += amt
+                    else:
+                        expenses_map[occ_m] += abs(amt)
+
+    incomes = [round(incomes_map[m], 2) for m in months]
+    expenses = [round(expenses_map[m], 2) for m in months]
+    nets = [round(i - e, 2) for i, e in zip(incomes, expenses)]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Revenus",
+            x=labels,
+            y=incomes,
+            marker_color="#198754",
+            hovertemplate="%{x}: %{y:,.2f} €<extra>Revenus</extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Dépenses",
+            x=labels,
+            y=expenses,
+            marker_color="#dc3545",
+            hovertemplate="%{x}: %{y:,.2f} €<extra>Dépenses</extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            name="Balance nette",
+            x=labels,
+            y=nets,
+            mode="lines+markers",
+            line={"color": "#0d6efd", "width": 2.5},
+            marker={"size": 6},
+            hovertemplate="%{x}: %{y:+,.2f} €<extra>Balance nette</extra>",
+        )
+    )
+    title_suffix = " (réel + mensualités prévues)" if has_projection else ""
+    layout = _base_layout(f"Revenus & Dépenses {year}{title_suffix}", height=350)
+    layout["barmode"] = "group"
+    layout["yaxis"]["ticksuffix"] = " €"
+    fig.update_layout(**layout)
+    return (
+        _figure_to_json(fig),
+        round(sum(incomes), 2),
+        round(sum(expenses), 2),
+        round(sum(nets), 2),
+    )
+
+
+def _build_category_donut_chart(df_month: pd.DataFrame, month_label: str) -> str:
+    """Build monthly expense breakdown donut chart by category."""
+    if not df_month.empty:
+        exp_df = df_month[(~df_month["is_transfer"]) & (df_month["amount"] < 0)].copy()
+    else:
+        exp_df = pd.DataFrame()
+
+    if exp_df.empty:
+        fig = go.Figure()
+        layout = _base_layout(f"Dépenses par catégorie ({month_label})", height=350)
+        layout["hovermode"] = "closest"
+        layout["xaxis"] = {"visible": False}
+        layout["yaxis"] = {"visible": False}
+        layout["annotations"] = [
+            {
+                "text": "Aucune dépense sur cette période",
+                "xref": "paper",
+                "yref": "paper",
+                "x": 0.5,
+                "y": 0.5,
+                "showarrow": False,
+                "font": {"size": 14, "color": "#6c757d"},
+            }
+        ]
+        fig.update_layout(**layout)
+        return _figure_to_json(fig)
+
+    exp_df["abs_amount"] = exp_df["amount"].abs()
+    grouped = (
+        exp_df.groupby(["category_name", "category_color"], as_index=False)["abs_amount"]
+        .sum()
+        .sort_values("abs_amount", ascending=False)
+    )
+
+    fig = go.Figure(
+        data=[
+            go.Pie(
+                labels=grouped["category_name"].tolist(),
+                values=[round(float(v), 2) for v in grouped["abs_amount"].tolist()],
+                hole=0.55,
+                marker={"colors": grouped["category_color"].tolist()},
+                textinfo="percent",
+                hovertemplate="<b>%{label}</b><br>%{value:,.2f} € (%{percent})<extra></extra>",
+            )
+        ]
+    )
+    layout = _base_layout(f"Dépenses par catégorie ({month_label})", height=350)
+    layout["hovermode"] = "closest"
+    layout["legend"] = {"orientation": "v", "yanchor": "middle", "y": 0.5, "x": 1.02}
+    layout["margin"] = {"l": 16, "r": 120, "t": 44, "b": 20}
+    fig.update_layout(**layout)
+    return _figure_to_json(fig)
+
+
+def _build_cashflow_forecast_chart(
+    conn: sqlite3.Connection,
+    accounts: list[dict[str, Any]],
+    account_id: int | None,
+    forecast_months: int = 12,
+    start_date_override: date | None = None,
+    end_date_override: date | None = None,
+) -> tuple[str, str, date, date, float, float]:
+    """Build balance evolution & projection chart across any [start, end] date window."""
+    today = date.today()
+    hist_days = 60 if forecast_months <= 6 else 90
+    range_start = start_date_override or (today - timedelta(days=hist_days))
+    range_end = end_date_override or _add_months_to_date(today, forecast_months)
+
+    if range_start > range_end:
+        range_start, range_end = range_end, range_start
+
+    # Safety clamp to max 20 years (~7305 days)
+    if (range_end - range_start).days > 7305:
+        range_start = range_end - timedelta(days=7305)
+
+    horizon_label = (
+        f"{range_start.strftime('%d/%m/%Y')} → {range_end.strftime('%d/%m/%Y')}"
+        if (start_date_override or end_date_override)
+        else f"fin {FRENCH_MONTHS[range_end.month]} {range_end.year}"
+    )
+
+    relevant_accounts = [
+        a for a in accounts if account_id is None or a["id"] == account_id
+    ]
+    starting_initial = sum(float(a["initial_balance"]) for a in relevant_accounts)
+
+    all_df = _load_transactions_df(conn, account_id=account_id)
+
+    # 1) Historical actual segment: up to min(range_end, today)
+    hist_dates: list[str] = []
+    hist_values: list[float] = []
+    hist_end = min(range_end, today)
+    if range_start <= hist_end:
+        if all_df.empty:
+            hist_idx = pd.date_range(range_start, hist_end, freq="D")
+            hist_dates = [d.strftime("%Y-%m-%d") for d in hist_idx]
+            hist_values = [round(starting_initial, 2)] * len(hist_idx)
+        else:
+            prior_sum = float(all_df[all_df["date_dt"] < pd.Timestamp(range_start)]["amount"].sum())
+            base_balance = starting_initial + prior_sum
+            window_df = all_df[
+                (all_df["date_dt"] >= pd.Timestamp(range_start))
+                & (all_df["date_dt"] <= pd.Timestamp(hist_end))
+            ]
+            hist_idx = pd.date_range(range_start, hist_end, freq="D")
+            daily_net = window_df.groupby("date_dt")["amount"].sum().reindex(hist_idx, fill_value=0.0)
+            cum_balance = base_balance + daily_net.cumsum()
+            hist_dates = [d.strftime("%Y-%m-%d") for d in cum_balance.index]
+            hist_values = [round(float(v), 2) for v in cum_balance.tolist()]
+
+    # Balance as of today (needed whenever range_end > today)
+    if all_df.empty:
+        balance_today = starting_initial
+    else:
+        balance_today = starting_initial + float(
+            all_df[all_df["date_dt"] <= pd.Timestamp(today)]["amount"].sum()
+        )
+
+    # 2) Future projected segment: max(range_start, today) .. range_end
+    proj_dates: list[str] = []
+    proj_values: list[float] = []
+    if range_end > today:
+        future_tx_df = (
+            all_df[
+                (all_df["date_dt"] > pd.Timestamp(today))
+                & (all_df["date_dt"] <= pd.Timestamp(range_end))
+            ]
+            if not all_df.empty
+            else pd.DataFrame()
+        )
+        upcoming = get_upcoming_occurrences(
+            conn,
+            start_date=today + timedelta(days=1),
+            end_date=range_end,
+            account_id=account_id,
+        )
+
+        full_proj_idx = pd.date_range(today, range_end, freq="D")
+        proj_changes = pd.Series(0.0, index=full_proj_idx)
+
+        if not future_tx_df.empty:
+            for dt_val, amt in future_tx_df.groupby("date_dt")["amount"].sum().items():
+                if dt_val in proj_changes.index:
+                    proj_changes[dt_val] += float(amt)
+
+        for occ in upcoming:
+            occ_dt = pd.Timestamp(occ["date"])
+            if occ_dt in proj_changes.index:
+                proj_changes[occ_dt] += float(occ["amount"])
+
+        full_proj_series = balance_today + proj_changes.cumsum()
+        slice_start = max(range_start, today)
+        sliced_proj = full_proj_series[full_proj_series.index >= pd.Timestamp(slice_start)]
+        proj_dates = [d.strftime("%Y-%m-%d") for d in sliced_proj.index]
+        proj_values = [round(float(v), 2) for v in sliced_proj.tolist()]
+
+    start_balance = (
+        hist_values[0]
+        if hist_values
+        else (proj_values[0] if proj_values else round(balance_today, 2))
+    )
+    end_balance = (
+        proj_values[-1]
+        if proj_values
+        else (hist_values[-1] if hist_values else round(balance_today, 2))
+    )
+
+    fig = go.Figure()
+    if hist_dates:
+        fig.add_trace(
+            go.Scatter(
+                name="Solde réel",
+                x=hist_dates,
+                y=hist_values,
+                mode="lines+markers" if len(hist_dates) <= 2 else "lines",
+                marker={"size": 9},
+                fill="tozeroy" if len(hist_dates) > 1 else None,
+                fillcolor="rgba(13, 110, 253, 0.10)",
+                line={"color": "#0d6efd", "width": 2.5},
+                hovertemplate="%{x}: %{y:,.2f} €<extra>Solde réel</extra>",
+            )
+        )
+    if proj_dates:
+        fig.add_trace(
+            go.Scatter(
+                name="Prévision (mensualités)",
+                x=proj_dates,
+                y=proj_values,
+                mode="lines+markers" if len(proj_dates) <= 2 else "lines",
+                marker={"size": 8},
+                fill="tozeroy" if (not hist_dates and len(proj_dates) > 1) else None,
+                fillcolor="rgba(13, 202, 240, 0.10)" if not hist_dates else None,
+                line={"color": "#0dcaf0", "width": 2.5, "dash": "dash"},
+                hovertemplate="%{x}: %{y:,.2f} €<extra>Prévision</extra>",
+            )
+        )
+    layout = _base_layout(
+        f"Évolution du solde ({range_start.strftime('%d/%m/%Y')} → {range_end.strftime('%d/%m/%Y')})",
+        height=340,
+    )
+    layout["yaxis"]["ticksuffix"] = " €"
+    fig.update_layout(**layout)
+    return _figure_to_json(fig), horizon_label, range_start, range_end, start_balance, end_balance
+
+
+def _build_monthly_evolution_summary(
+    conn: sqlite3.Connection,
+    accounts: list[dict[str, Any]],
+    account_id: int | None,
+    range_start: date,
+    range_end: date,
+) -> tuple[str, list[dict[str, Any]], float, float]:
+    """Build month-by-month balance & cashflow breakdown across [range_start, range_end]."""
+    today = date.today()
+    relevant_accounts = [a for a in accounts if account_id is None or a["id"] == account_id]
+    starting_initial = sum(float(a["initial_balance"]) for a in relevant_accounts)
+
+    all_df = _load_transactions_df(conn, account_id=account_id)
+    upcoming = (
+        get_upcoming_occurrences(
+            conn,
+            start_date=today + timedelta(days=1),
+            end_date=range_end,
+            account_id=account_id,
+        )
+        if range_end > today
+        else []
+    )
+
+    # Enumerate months from range_start's month to range_end's month (max 120 months)
+    month_tuples: list[tuple[int, int]] = []
+    cy, cm = range_start.year, range_start.month
+    while (cy, cm) <= (range_end.year, range_end.month) and len(month_tuples) < 120:
+        month_tuples.append((cy, cm))
+        cm += 1
+        if cm > 12:
+            cm = 1
+            cy += 1
+
+    # Pre-index non-transfer monthly income/expense and total monthly net cashflow
+    inc_by_ym: dict[str, float] = {}
+    exp_by_ym: dict[str, float] = {}
+    net_all_by_ym: dict[str, float] = {}
+
+    if not all_df.empty:
+        all_df["ym"] = all_df["date"].str.slice(0, 7)
+        for ym, grp in all_df.groupby("ym"):
+            net_all_by_ym[ym] = net_all_by_ym.get(ym, 0.0) + float(grp["amount"].sum())
+            non_tr = grp[~grp["is_transfer"]]
+            inc_by_ym[ym] = inc_by_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] > 0]["amount"].sum())
+            exp_by_ym[ym] = exp_by_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] < 0]["amount"].sum().__abs__())
+
+    for occ in upcoming:
+        ym = occ["date"][:7]
+        amt = float(occ["amount"])
+        net_all_by_ym[ym] = net_all_by_ym.get(ym, 0.0) + amt
+        if amt >= 0:
+            inc_by_ym[ym] = inc_by_ym.get(ym, 0.0) + amt
+        else:
+            exp_by_ym[ym] = exp_by_ym.get(ym, 0.0) + abs(amt)
+
+    first_month_start = f"{month_tuples[0][0]:04d}-{month_tuples[0][1]:02d}-01" if month_tuples else range_start.isoformat()
+    running_balance = starting_initial
+    if not all_df.empty:
+        running_balance += float(all_df[all_df["date"] < first_month_start]["amount"].sum())
+
+    rows: list[dict[str, Any]] = []
+    total_income = 0.0
+    total_expense = 0.0
+    current_ym = f"{today.year:04d}-{today.month:02d}"
+
+    for y, m in month_tuples:
+        ym = f"{y:04d}-{m:02d}"
+        inc = round(inc_by_ym.get(ym, 0.0), 2)
+        exp = round(exp_by_ym.get(ym, 0.0), 2)
+        net = round(inc - exp, 2)
+        running_balance = round(running_balance + net_all_by_ym.get(ym, 0.0), 2)
+        total_income += inc
+        total_expense += exp
+        rows.append(
+            {
+                "ym": ym,
+                "label": f"{FRENCH_MONTHS[m]} {y}",
+                "short_label": f"{FRENCH_MONTHS_SHORT[m]} {str(y)[2:]}",
+                "is_future": ym > current_ym,
+                "is_current": ym == current_ym,
+                "income": inc,
+                "expense": exp,
+                "net": net,
+                "end_balance": running_balance,
+            }
+        )
+
+    fig = go.Figure()
+    if rows:
+        x_labels = [r["short_label"] for r in rows]
+        balances = [r["end_balance"] for r in rows]
+        colors = [
+            ("#0dcaf0" if r["is_future"] else "#0d6efd") if r["end_balance"] >= 0 else "#dc3545"
+            for r in rows
+        ]
+        fig.add_trace(
+            go.Bar(
+                name="Solde fin de mois",
+                x=x_labels,
+                y=balances,
+                marker_color=colors,
+                hovertemplate="%{x}: %{y:,.2f} €<extra>Solde fin de mois</extra>",
+            )
+        )
+    layout = _base_layout("Solde estimé mois par mois", height=320)
+    layout["yaxis"]["ticksuffix"] = " €"
+    fig.update_layout(**layout)
+    return _figure_to_json(fig), rows, round(total_income, 2), round(total_expense, 2)
+
+
+def _resolve_evolution_params(today: date) -> dict[str, Any]:
+    """Parse shared filter & evolution period query parameters for Dashboard and Evolution views."""
+    account_id = _safe_int(request.args.get("account_id"))
+    year = _safe_int(request.args.get("year"), today.year) or today.year
+    month = _safe_int(request.args.get("month"), today.month) or today.month
+    month = max(1, min(12, month))
+    forecast_months = _safe_int(request.args.get("forecast_months"), 12) or 12
+    if forecast_months not in (2, 6, 12, 24, 36, 60):
+        forecast_months = 12
+
+    range_preset = (request.args.get("range_preset") or "").strip().lower()
+    raw_f_start = (request.args.get("forecast_start") or "").strip()
+    raw_f_end = (request.args.get("forecast_end") or "").strip()
+    start_override: date | None = None
+    end_override: date | None = None
+
+    if range_preset == "today":
+        start_override = today
+        end_override = today
+    elif range_preset == "month":
+        start_override = date(year, month, 1)
+        end_override = date(year, month, calendar.monthrange(year, month)[1])
+    elif range_preset == "3m":
+        start_override = today
+        end_override = _add_months_to_date(today, 3)
+    elif range_preset == "year":
+        start_override = date(year, 1, 1)
+        end_override = date(year, 12, 31)
+    elif range_preset == "custom" or (raw_f_start or raw_f_end):
+        start_override = _parse_user_date(raw_f_start)
+        end_override = _parse_user_date(raw_f_end)
+        if start_override or end_override:
+            range_preset = "custom"
+        else:
+            range_preset = ""
+
+    custom_range_active = bool(range_preset in ("today", "month", "3m", "year", "custom"))
+    forecast_options = []
+    for fm, base_lbl in ((2, "2 mois"), (6, "6 mois"), (12, "1 an"), (24, "2 ans"), (36, "3 ans"), (60, "5 ans")):
+        target_dt = _add_months_to_date(today, fm)
+        forecast_options.append(
+            {
+                "months": fm,
+                "label": f"{base_lbl} (fin {FRENCH_MONTHS_SHORT[target_dt.month]} {target_dt.year})",
+            }
+        )
+
+    return {
+        "account_id": account_id,
+        "year": year,
+        "month": month,
+        "forecast_months": forecast_months,
+        "range_preset": range_preset,
+        "start_override": start_override,
+        "end_override": end_override,
+        "custom_range_active": custom_range_active,
+        "forecast_options": forecast_options,
+    }
+
+
+def _build_budget_chart(category_rows: list[dict[str, Any]], month_label: str) -> str:
+    """Build horizontal bar chart comparing actual expenses vs monthly budget."""
+    budgeted = [c for c in category_rows if c["type"] == "expense" and c["monthly_budget"] > 0]
+    if not budgeted:
+        fig = go.Figure()
+        layout = _base_layout(f"Suivi des budgets ({month_label})", height=320)
+        layout["xaxis"] = {"visible": False}
+        layout["yaxis"] = {"visible": False}
+        layout["annotations"] = [
+            {
+                "text": "Définissez un budget mensuel sur vos catégories pour activer ce graphique",
+                "xref": "paper",
+                "yref": "paper",
+                "x": 0.5,
+                "y": 0.5,
+                "showarrow": False,
+                "font": {"size": 13, "color": "#6c757d"},
+            }
+        ]
+        fig.update_layout(**layout)
+        return _figure_to_json(fig)
+
+    names = [c["name"] for c in budgeted][::-1]
+    actuals = [round(c["spent"], 2) for c in budgeted][::-1]
+    budgets = [round(c["monthly_budget"], 2) for c in budgeted][::-1]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Dépensé",
+            y=names,
+            x=actuals,
+            orientation="h",
+            marker_color=["#dc3545" if a > b else "#0d6efd" for a, b in zip(actuals, budgets)],
+            hovertemplate="%{y}: %{x:,.2f} €<extra>Dépensé</extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Budget fixé",
+            y=names,
+            x=budgets,
+            orientation="h",
+            marker_color="rgba(108, 117, 125, 0.35)",
+            hovertemplate="%{y}: %{x:,.2f} €<extra>Budget</extra>",
+        )
+    )
+    layout = _base_layout(f"Dépenses vs Budgets ({month_label})", height=max(300, 42 * len(names) + 80))
+    layout["barmode"] = "overlay"
+    layout["hovermode"] = "y unified"
+    layout["margin"] = {"l": 160, "r": 24, "t": 44, "b": 36}
+    layout["xaxis"] = {"gridcolor": "rgba(128,128,128,0.18)", "ticksuffix": " €"}
+    layout["yaxis"] = {"showgrid": False}
+    fig.update_layout(**layout)
+    return _figure_to_json(fig)
+
+
+def _build_recurring_projection_chart(upcoming: list[dict[str, Any]]) -> str:
+    """Build 6-month recurring income vs expense projection chart."""
+    today = date.today()
+    month_keys: list[str] = []
+    month_labels: list[str] = []
+    for i in range(6):
+        total_m = (today.year * 12 + (today.month - 1)) + i
+        y = total_m // 12
+        m = (total_m % 12) + 1
+        month_keys.append(f"{y:04d}-{m:02d}")
+        month_labels.append(f"{FRENCH_MONTHS_SHORT[m]} {y}")
+
+    if not upcoming:
+        incomes = [0.0] * 6
+        expenses = [0.0] * 6
+    else:
+        df = pd.DataFrame(upcoming)
+        df["ym"] = df["date"].str.slice(0, 7)
+        inc_s = df[df["amount"] > 0].groupby("ym")["amount"].sum().reindex(month_keys, fill_value=0.0)
+        exp_s = df[df["amount"] < 0].groupby("ym")["amount"].sum().abs().reindex(month_keys, fill_value=0.0)
+        incomes = [round(float(v), 2) for v in inc_s.tolist()]
+        expenses = [round(float(v), 2) for v in exp_s.tolist()]
+
+    nets = [round(i - e, 2) for i, e in zip(incomes, expenses)]
+
+    fig = go.Figure()
+    fig.add_trace(go.Bar(name="Revenus prévus", x=month_labels, y=incomes, marker_color="#198754"))
+    fig.add_trace(go.Bar(name="Charges prévues", x=month_labels, y=expenses, marker_color="#dc3545"))
+    fig.add_trace(
+        go.Scatter(
+            name="Solde mensuel net",
+            x=month_labels,
+            y=nets,
+            mode="lines+markers",
+            line={"color": "#0d6efd", "width": 2.5},
+        )
+    )
+    layout = _base_layout("Projection des mensualités sur 6 mois", height=320)
+    layout["barmode"] = "group"
+    layout["yaxis"]["ticksuffix"] = " €"
+    fig.update_layout(**layout)
+    return _figure_to_json(fig)
+
+
+def create_app(db_path: str | None = None) -> Flask:
+    """Application factory creating and configuring the WebPyMoney Flask instance."""
+    app = Flask(__name__)
+    app.config["SECRET_KEY"] = os.environ.get(
+        "WEBPYMONEY_SECRET_KEY",
+        os.environ.get("PYMONEY_SECRET_KEY", "webpymoney-local-dev-secret"),
+    )
+    app.config["DATABASE"] = db_path or DEFAULT_DB_PATH
+    app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16 MB max OFX upload
+
+    init_db(app.config["DATABASE"])
+
+    @app.template_filter("eur")
+    def format_eur(value: Any, show_plus: bool = False) -> str:
+        """Format numeric amount in French Euro style (e.g., 1 234,56 €)."""
+        try:
+            num = float(value or 0.0)
+        except (TypeError, ValueError):
+            num = 0.0
+        sign = "+" if show_plus and num > 0 else ("-" if num < 0 else "")
+        formatted = f"{abs(num):,.2f}".replace(",", "\u202f").replace(".", ",")
+        return f"{sign}{formatted} €"
+
+    @app.template_filter("date_fr")
+    def format_date_fr(value: Any) -> str:
+        """Format YYYY-MM-DD date string to DD/MM/YYYY."""
+        if not value:
+            return ""
+        try:
+            dt = parse_iso_date(str(value)[:10])
+            return dt.strftime("%d/%m/%Y")
+        except ValueError:
+            return str(value)
+
+    @app.before_request
+    def auto_process_recurring() -> None:
+        """Automatically materialize due recurring transactions on page visits."""
+        if request.endpoint == "static":
+            return
+        with db_session(app.config["DATABASE"]) as conn:
+            process_due_recurring(conn, as_of=date.today(), only_auto=True)
+
+    @app.context_processor
+    def inject_globals() -> dict[str, Any]:
+        """Inject accounts summary, categories, and date helpers into all templates."""
+        with db_session(app.config["DATABASE"]) as conn:
+            accounts = get_accounts_with_balances(conn, include_archived=False)
+            categories = get_categories(conn)
+        total_balance = round(sum(float(a["current_balance"]) for a in accounts), 2)
+        today = date.today()
+        return {
+            "nav_accounts": accounts,
+            "nav_categories": categories,
+            "total_balance": total_balance,
+            "today_iso": today.isoformat(),
+            "current_year": today.year,
+            "current_month": today.month,
+            "account_type_labels": ACCOUNT_TYPE_LABELS,
+            "frequency_labels": FREQUENCY_LABELS,
+            "french_months": FRENCH_MONTHS,
+        }
+
+    # ------------------------------------------------------------------
+    # Dashboard & Accounts
+    # ------------------------------------------------------------------
+    @app.route("/")
+    def dashboard():
+        today = date.today()
+        params = _resolve_evolution_params(today)
+        account_id = params["account_id"]
+        year = params["year"]
+        month = params["month"]
+        forecast_months = params["forecast_months"]
+        range_preset = params["range_preset"]
+        start_override = params["start_override"]
+        end_override = params["end_override"]
+        custom_range_active = params["custom_range_active"]
+        forecast_options = params["forecast_options"]
+
+        year_start = f"{year:04d}-01-01"
+        year_end = f"{year:04d}-12-31"
+        month_prefix = f"{year:04d}-{month:02d}"
+        month_label = f"{FRENCH_MONTHS[month]} {year}"
+
+        with db_session(app.config["DATABASE"]) as conn:
+            accounts = get_accounts_with_balances(conn, include_archived=True)
+            active_accounts = [a for a in accounts if not a["is_archived"]]
+
+            if account_id is not None and not any(a["id"] == account_id for a in active_accounts):
+                account_id = None
+
+            df_year = _load_transactions_df(conn, account_id=account_id, start_date=year_start, end_date=year_end)
+            df_month = (
+                df_year[df_year["date"].str.startswith(month_prefix)].copy()
+                if not df_year.empty
+                else df_year
+            )
+
+            # Monthly & Annual KPIs (excluding internal transfers)
+            if df_month.empty:
+                month_income = month_expense = 0.0
+            else:
+                non_tr_m = df_month[~df_month["is_transfer"]]
+                month_income = round(float(non_tr_m[non_tr_m["amount"] > 0]["amount"].sum()), 2)
+                month_expense = round(float(non_tr_m[non_tr_m["amount"] < 0]["amount"].sum().__abs__()), 2)
+            month_net = round(month_income - month_expense, 2)
+
+            if df_year.empty:
+                year_income = year_expense = 0.0
+            else:
+                non_tr_y = df_year[~df_year["is_transfer"]]
+                year_income = round(float(non_tr_y[non_tr_y["amount"] > 0]["amount"].sum()), 2)
+                year_expense = round(float(non_tr_y[non_tr_y["amount"] < 0]["amount"].sum().__abs__()), 2)
+            year_net = round(year_income - year_expense, 2)
+
+            selected_balance = (
+                sum(float(a["current_balance"]) for a in active_accounts if a["id"] == account_id)
+                if account_id is not None
+                else sum(float(a["current_balance"]) for a in active_accounts)
+            )
+
+            # Recent transactions
+            rec_clauses = ["a.is_archived = 0"]
+            rec_params: list[Any] = []
+            if account_id is not None:
+                rec_clauses.append("t.account_id = ?")
+                rec_params.append(account_id)
+            recent_rows = conn.execute(
+                f"""
+                SELECT
+                    t.*,
+                    a.name AS account_name,
+                    COALESCE(c.name, 'Non catégorisé') AS category_name,
+                    COALESCE(c.color, '#6c757d') AS category_color,
+                    COALESCE(c.icon, 'bi-tag') AS category_icon
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                LEFT JOIN categories c ON c.id = t.category_id
+                WHERE {' AND '.join(rec_clauses)}
+                ORDER BY t.date DESC, t.id DESC
+                LIMIT 8
+                """,
+                rec_params,
+            ).fetchall()
+            recent_transactions = [dict(r) for r in recent_rows]
+
+            # Upcoming recurring occurrences in the next 30 days
+            upcoming = get_upcoming_occurrences(
+                conn,
+                start_date=today,
+                end_date=today + timedelta(days=30),
+                account_id=account_id,
+            )
+            upcoming_net = round(sum(o["amount"] for o in upcoming), 2)
+
+            # Build Plotly figures
+            annual_chart_json, year_income, year_expense, year_net = _build_annual_chart(
+                conn, df_year, year, account_id
+            )
+            category_chart_json = _build_category_donut_chart(df_month, month_label)
+            (
+                cashflow_chart_json,
+                forecast_horizon_label,
+                forecast_start_dt,
+                forecast_end_dt,
+                forecast_start_balance,
+                projected_end_balance,
+            ) = _build_cashflow_forecast_chart(
+                conn,
+                active_accounts,
+                account_id,
+                forecast_months=forecast_months,
+                start_date_override=start_override,
+                end_date_override=end_override,
+            )
+            forecast_delta = round(projected_end_balance - forecast_start_balance, 2)
+
+            # Year choices from transaction history + current + next 3 years
+            year_rows = conn.execute(
+                "SELECT DISTINCT substr(date, 1, 4) AS y FROM transactions ORDER BY y DESC"
+            ).fetchall()
+            available_years = sorted(
+                {today.year - 1, today.year, today.year + 1, today.year + 2, today.year + 3, year}
+                | {int(r["y"]) for r in year_rows if r["y"] and r["y"].isdigit()},
+                reverse=True,
+            )
+
+        return render_template(
+            "dashboard.html",
+            accounts=accounts,
+            active_accounts=active_accounts,
+            selected_account_id=account_id,
+            selected_year=year,
+            selected_month=month,
+            month_label=month_label,
+            available_years=available_years,
+            forecast_months=forecast_months,
+            forecast_options=forecast_options,
+            forecast_horizon_label=forecast_horizon_label,
+            forecast_start_iso=forecast_start_dt.isoformat(),
+            forecast_end_iso=forecast_end_dt.isoformat(),
+            forecast_start_balance=forecast_start_balance,
+            projected_end_balance=projected_end_balance,
+            forecast_delta=forecast_delta,
+            custom_range_active=custom_range_active,
+            range_preset=range_preset,
+            selected_balance=round(selected_balance, 2),
+            month_income=month_income,
+            month_expense=month_expense,
+            month_net=month_net,
+            year_income=year_income,
+            year_expense=year_expense,
+            year_net=year_net,
+            recent_transactions=recent_transactions,
+            upcoming_occurrences=upcoming[:8],
+            upcoming_net=upcoming_net,
+            annual_chart_json=annual_chart_json,
+            category_chart_json=category_chart_json,
+            cashflow_chart_json=cashflow_chart_json,
+        )
+
+    @app.route("/evolution")
+    def evolution():
+        today = date.today()
+        params = _resolve_evolution_params(today)
+        account_id = params["account_id"]
+        year = params["year"]
+        month = params["month"]
+        forecast_months = params["forecast_months"]
+        range_preset = params["range_preset"]
+        start_override = params["start_override"]
+        end_override = params["end_override"]
+        custom_range_active = params["custom_range_active"]
+        forecast_options = params["forecast_options"]
+
+        with db_session(app.config["DATABASE"]) as conn:
+            active_accounts = get_accounts_with_balances(conn, include_archived=False)
+            if account_id is not None and not any(a["id"] == account_id for a in active_accounts):
+                account_id = None
+
+            selected_balance = (
+                sum(float(a["current_balance"]) for a in active_accounts if a["id"] == account_id)
+                if account_id is not None
+                else sum(float(a["current_balance"]) for a in active_accounts)
+            )
+
+            (
+                cashflow_chart_json,
+                forecast_horizon_label,
+                forecast_start_dt,
+                forecast_end_dt,
+                forecast_start_balance,
+                projected_end_balance,
+            ) = _build_cashflow_forecast_chart(
+                conn,
+                active_accounts,
+                account_id,
+                forecast_months=forecast_months,
+                start_date_override=start_override,
+                end_date_override=end_override,
+            )
+            forecast_delta = round(projected_end_balance - forecast_start_balance, 2)
+
+            monthly_chart_json, monthly_rows, period_income, period_expense = _build_monthly_evolution_summary(
+                conn,
+                active_accounts,
+                account_id,
+                forecast_start_dt,
+                forecast_end_dt,
+            )
+
+            year_rows = conn.execute(
+                "SELECT DISTINCT substr(date, 1, 4) AS y FROM transactions ORDER BY y DESC"
+            ).fetchall()
+            available_years = sorted(
+                {today.year - 1, today.year, today.year + 1, today.year + 2, today.year + 3, year}
+                | {int(r["y"]) for r in year_rows if r["y"] and r["y"].isdigit()},
+                reverse=True,
+            )
+
+        return render_template(
+            "evolution.html",
+            active_accounts=active_accounts,
+            selected_account_id=account_id,
+            selected_year=year,
+            selected_month=month,
+            available_years=available_years,
+            forecast_months=forecast_months,
+            forecast_options=forecast_options,
+            forecast_horizon_label=forecast_horizon_label,
+            forecast_start_iso=forecast_start_dt.isoformat(),
+            forecast_end_iso=forecast_end_dt.isoformat(),
+            forecast_start_balance=forecast_start_balance,
+            projected_end_balance=projected_end_balance,
+            forecast_delta=forecast_delta,
+            custom_range_active=custom_range_active,
+            range_preset=range_preset,
+            selected_balance=round(selected_balance, 2),
+            cashflow_chart_json=cashflow_chart_json,
+            monthly_chart_json=monthly_chart_json,
+            monthly_rows=monthly_rows,
+            period_income=period_income,
+            period_expense=period_expense,
+        )
+
+    @app.route("/accounts")
+    def accounts_page():
+        with db_session(app.config["DATABASE"]) as conn:
+            accounts = get_accounts_with_balances(conn, include_archived=True)
+        active_count = sum(1 for a in accounts if not a["is_archived"])
+        archived_count = sum(1 for a in accounts if a["is_archived"])
+        total_initial = round(sum(float(a["initial_balance"]) for a in accounts), 2)
+        total_current = round(sum(float(a["current_balance"]) for a in accounts), 2)
+        return render_template(
+            "accounts.html",
+            accounts=accounts,
+            active_count=active_count,
+            archived_count=archived_count,
+            total_initial=total_initial,
+            total_current=total_current,
+        )
+
+    @app.route("/accounts/create", methods=["POST"])
+    def create_account():
+        name = (request.form.get("name") or "").strip()
+        if not name:
+            flash("Le nom du compte est obligatoire.", "danger")
+            return _safe_redirect("dashboard")
+
+        bank_name = (request.form.get("bank_name") or "").strip()
+        account_number = (request.form.get("account_number") or "").strip()
+        account_type = request.form.get("account_type") or "checking"
+        if account_type not in ACCOUNT_TYPE_LABELS:
+            account_type = "checking"
+        currency = (request.form.get("currency") or "EUR").strip().upper()[:5] or "EUR"
+        initial_balance = _safe_float(request.form.get("initial_balance"), 0.0)
+        color = (request.form.get("color") or "#0d6efd").strip()
+
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute(
+                """
+                INSERT INTO accounts (name, bank_name, account_number, account_type, currency, initial_balance, color)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (name, bank_name, account_number, account_type, currency, initial_balance, color),
+            )
+        flash(f"Compte « {name} » créé avec succès.", "success")
+        return _safe_redirect("dashboard")
+
+    def _propagate_account_rename(conn: sqlite3.Connection, old_name: str, new_name: str) -> None:
+        """Update internal transfer payees referencing the old account name."""
+        if not old_name or not new_name or old_name == new_name:
+            return
+        for prefix in ("Virement vers ", "Virement depuis ", "Virement → ", "Virement ← "):
+            conn.execute(
+                """
+                UPDATE transactions
+                SET payee = ?
+                WHERE source = 'transfer' AND payee = ?
+                """,
+                (f"{prefix}{new_name}", f"{prefix}{old_name}"),
+            )
+
+    @app.route("/accounts/<int:account_id>/update", methods=["POST"])
+    def update_account(account_id: int):
+        name = (request.form.get("name") or "").strip()
+        if not name:
+            flash("Le nom du compte est obligatoire.", "danger")
+            return _safe_redirect("dashboard")
+
+        with db_session(app.config["DATABASE"]) as conn:
+            existing = conn.execute(
+                "SELECT name, bank_name, account_number, account_type, initial_balance, color FROM accounts WHERE id = ?",
+                (account_id,),
+            ).fetchone()
+            if not existing:
+                flash("Compte introuvable.", "danger")
+                return _safe_redirect("dashboard")
+            old_name = existing["name"]
+            initial_balance = (
+                _safe_float(request.form.get("initial_balance"), float(existing["initial_balance"]))
+                if "initial_balance" in request.form
+                else float(existing["initial_balance"])
+            )
+            bank_name = (
+                request.form.get("bank_name", "").strip()
+                if "bank_name" in request.form
+                else existing["bank_name"]
+            )
+            account_number = (
+                request.form.get("account_number", "").strip()
+                if "account_number" in request.form
+                else existing["account_number"]
+            )
+            account_type = (
+                request.form.get("account_type") or existing["account_type"]
+                if "account_type" in request.form
+                else existing["account_type"]
+            )
+            if account_type not in ACCOUNT_TYPE_LABELS:
+                account_type = existing["account_type"]
+            color = (
+                (request.form.get("color") or "").strip() or existing["color"]
+                if "color" in request.form
+                else existing["color"]
+            )
+            conn.execute(
+                """
+                UPDATE accounts
+                SET name = ?, bank_name = ?, account_number = ?, account_type = ?, initial_balance = ?, color = ?
+                WHERE id = ?
+                """,
+                (name, bank_name, account_number, account_type, initial_balance, color, account_id),
+            )
+            _propagate_account_rename(conn, old_name, name)
+        flash(f"Compte renommé / mis à jour : « {name} ».", "success")
+        return _safe_redirect("dashboard")
+
+    @app.route("/accounts/<int:account_id>/rename", methods=["POST"])
+    def rename_account(account_id: int):
+        new_name = (request.form.get("name") or "").strip()
+        if not new_name:
+            flash("Le nouveau nom du compte est obligatoire.", "danger")
+            return _safe_redirect("dashboard")
+
+        with db_session(app.config["DATABASE"]) as conn:
+            existing = conn.execute("SELECT name FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not existing:
+                flash("Compte introuvable.", "danger")
+                return _safe_redirect("dashboard")
+            old_name = existing["name"]
+            conn.execute("UPDATE accounts SET name = ? WHERE id = ?", (new_name, account_id))
+            _propagate_account_rename(conn, old_name, new_name)
+        flash(f"Compte « {old_name} » renommé en « {new_name} ».", "success")
+        return _safe_redirect("dashboard")
+
+    @app.route("/accounts/<int:account_id>/archive", methods=["POST"])
+    def toggle_archive_account(account_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            acc = conn.execute("SELECT name, is_archived FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not acc:
+                flash("Compte introuvable.", "danger")
+                return _safe_redirect("dashboard")
+            new_state = 0 if acc["is_archived"] else 1
+            conn.execute("UPDATE accounts SET is_archived = ? WHERE id = ?", (new_state, account_id))
+            label = "archivé" if new_state else "réactivé"
+            flash(f"Compte « {acc['name']} » {label}.", "info")
+        return _safe_redirect("dashboard")
+
+    @app.route("/accounts/<int:account_id>/delete", methods=["POST"])
+    def delete_account(account_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            acc = conn.execute("SELECT name FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not acc:
+                flash("Compte introuvable.", "danger")
+                return _safe_redirect("accounts_page")
+            conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+            flash(f"Compte « {acc['name']} » et ses opérations associées supprimés.", "success")
+        if request.referrer and "/accounts" in request.referrer:
+            return redirect(url_for("accounts_page"))
+        return redirect(url_for("dashboard"))
+
+    # ------------------------------------------------------------------
+    # Transactions & OFX Import
+    # ------------------------------------------------------------------
+    @app.route("/transactions")
+    def transactions():
+        account_id = _safe_int(request.args.get("account_id"))
+        category_id = _safe_int(request.args.get("category_id"))
+        tx_type = request.args.get("tx_type") or "all"
+        month_filter = (request.args.get("month") or "").strip()
+        search_q = (request.args.get("q") or "").strip()
+        reconciled = request.args.get("reconciled") or "all"
+
+        clauses = ["a.is_archived = 0"]
+        params: list[Any] = []
+
+        if account_id is not None:
+            clauses.append("t.account_id = ?")
+            params.append(account_id)
+        if category_id is not None:
+            clauses.append("t.category_id = ?")
+            params.append(category_id)
+        if tx_type == "income":
+            clauses.append("t.amount > 0 AND t.source != 'transfer'")
+        elif tx_type == "expense":
+            clauses.append("t.amount < 0 AND t.source != 'transfer'")
+        elif tx_type == "transfer":
+            clauses.append("t.source = 'transfer'")
+        if month_filter and len(month_filter) == 7:
+            clauses.append("substr(t.date, 1, 7) = ?")
+            params.append(month_filter)
+        if search_q:
+            clauses.append("(LOWER(t.payee) LIKE ? OR LOWER(t.memo) LIKE ?)")
+            like_pattern = f"%{search_q.lower()}%"
+            params.extend([like_pattern, like_pattern])
+        if reconciled == "yes":
+            clauses.append("t.is_reconciled = 1")
+        elif reconciled == "no":
+            clauses.append("t.is_reconciled = 0")
+
+        with db_session(app.config["DATABASE"]) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    t.*,
+                    a.name AS account_name,
+                    a.currency AS account_currency,
+                    COALESCE(c.name, 'Non catégorisé') AS category_name,
+                    COALESCE(c.color, '#6c757d') AS category_color,
+                    COALESCE(c.icon, 'bi-tag') AS category_icon,
+                    COALESCE(c.type, 'expense') AS category_type
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                LEFT JOIN categories c ON c.id = t.category_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY t.date DESC, t.id DESC
+                LIMIT 500
+                """,
+                params,
+            ).fetchall()
+            tx_list = [dict(r) for r in rows]
+
+            accounts = get_accounts_with_balances(conn, include_archived=False)
+            categories = get_categories(conn)
+            imports = conn.execute(
+                """
+                SELECT i.*, a.name AS account_name
+                FROM ofx_imports i
+                JOIN accounts a ON a.id = i.account_id
+                ORDER BY i.imported_at DESC, i.id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+            recent_imports = [dict(r) for r in imports]
+
+        # Summarize filtered results with Pandas
+        if tx_list:
+            df = pd.DataFrame(tx_list)
+            non_transfer = df[(df["source"] != "transfer") & (df["category_type"] != "transfer")]
+            filtered_income = round(float(non_transfer[non_transfer["amount"] > 0]["amount"].sum()), 2)
+            filtered_expense = round(float(non_transfer[non_transfer["amount"] < 0]["amount"].sum().__abs__()), 2)
+        else:
+            filtered_income = 0.0
+            filtered_expense = 0.0
+
+        return render_template(
+            "transactions.html",
+            transactions=tx_list,
+            accounts=accounts,
+            categories=categories,
+            recent_imports=recent_imports,
+            filters={
+                "account_id": account_id,
+                "category_id": category_id,
+                "tx_type": tx_type,
+                "month": month_filter,
+                "q": search_q,
+                "reconciled": reconciled,
+            },
+            filtered_income=filtered_income,
+            filtered_expense=filtered_expense,
+            filtered_net=round(filtered_income - filtered_expense, 2),
+        )
+
+    @app.route("/transactions/create", methods=["POST"])
+    def create_transaction():
+        account_id = _safe_int(request.form.get("account_id"))
+        category_id = _safe_int(request.form.get("category_id"))
+        tx_date = (request.form.get("date") or date.today().isoformat()).strip()
+        payee = (request.form.get("payee") or "").strip()
+        memo = (request.form.get("memo") or "").strip()
+        tx_sign = request.form.get("tx_sign") or "expense"
+        raw_amount = abs(_safe_float(request.form.get("amount"), 0.0))
+        is_reconciled = 1 if request.form.get("is_reconciled") else 0
+
+        if not account_id or not payee or raw_amount <= 0:
+            flash("Veuillez renseigner un compte, un libellé et un montant positif.", "danger")
+            return _safe_redirect("transactions")
+
+        signed_amount = raw_amount if tx_sign == "income" else -raw_amount
+
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    account_id, category_id, date, payee, memo, amount, source, is_reconciled
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)
+                """,
+                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled),
+            )
+        flash(f"Opération « {payee} » enregistrée.", "success")
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/transfer", methods=["POST"])
+    def create_transfer():
+        from_account_id = _safe_int(request.form.get("from_account_id"))
+        to_account_id = _safe_int(request.form.get("to_account_id"))
+        tx_date = (request.form.get("date") or date.today().isoformat()).strip()
+        amount = abs(_safe_float(request.form.get("amount"), 0.0))
+        memo = (request.form.get("memo") or "").strip()
+
+        if not from_account_id or not to_account_id or from_account_id == to_account_id or amount <= 0:
+            flash("Sélectionnez deux comptes distincts et un montant strictement positif.", "danger")
+            return _safe_redirect("transactions")
+
+        with db_session(app.config["DATABASE"]) as conn:
+            src = conn.execute("SELECT name FROM accounts WHERE id = ?", (from_account_id,)).fetchone()
+            dst = conn.execute("SELECT name FROM accounts WHERE id = ?", (to_account_id,)).fetchone()
+            if not src or not dst:
+                flash("Compte source ou destination introuvable.", "danger")
+                return _safe_redirect("transactions")
+
+            cat_row = conn.execute("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").fetchone()
+            cat_id = int(cat_row["id"]) if cat_row else None
+            group_id = uuid.uuid4().hex[:16]
+
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1)
+                """,
+                (from_account_id, cat_id, group_id, tx_date, f"Virement vers {dst['name']}", memo, -amount),
+            )
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1)
+                """,
+                (to_account_id, cat_id, group_id, tx_date, f"Virement depuis {src['name']}", memo, amount),
+            )
+        flash(f"Virement interne de {amount:.2f} € enregistré ({src['name']} → {dst['name']}).", "success")
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/<int:tx_id>/update", methods=["POST"])
+    def update_transaction(tx_id: int):
+        account_id = _safe_int(request.form.get("account_id"))
+        category_id = _safe_int(request.form.get("category_id"))
+        tx_date = (request.form.get("date") or "").strip()
+        payee = (request.form.get("payee") or "").strip()
+        memo = (request.form.get("memo") or "").strip()
+        tx_sign = request.form.get("tx_sign") or "expense"
+        raw_amount = abs(_safe_float(request.form.get("amount"), 0.0))
+        is_reconciled = 1 if request.form.get("is_reconciled") else 0
+
+        if not account_id or not tx_date or not payee or raw_amount <= 0:
+            flash("Champs invalides lors de la modification de l'opération.", "danger")
+            return _safe_redirect("transactions")
+
+        signed_amount = raw_amount if tx_sign == "income" else -raw_amount
+
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute(
+                """
+                UPDATE transactions
+                SET account_id = ?, category_id = ?, date = ?, payee = ?, memo = ?, amount = ?, is_reconciled = ?
+                WHERE id = ?
+                """,
+                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_id),
+            )
+        flash("Opération mise à jour.", "success")
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/<int:tx_id>/toggle-reconcile", methods=["POST"])
+    def toggle_reconcile(tx_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute("SELECT is_reconciled FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            if not row:
+                if request.is_json:
+                    return jsonify({"error": "Not found"}), 404
+                return _safe_redirect("transactions")
+            new_val = 0 if row["is_reconciled"] else 1
+            conn.execute("UPDATE transactions SET is_reconciled = ? WHERE id = ?", (new_val, tx_id))
+
+        if request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({"id": tx_id, "is_reconciled": bool(new_val)})
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/<int:tx_id>/delete", methods=["POST"])
+    def delete_transaction(tx_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute(
+                "SELECT payee, transfer_group_id FROM transactions WHERE id = ?",
+                (tx_id,),
+            ).fetchone()
+            if row:
+                if row["transfer_group_id"]:
+                    conn.execute(
+                        "DELETE FROM transactions WHERE transfer_group_id = ?",
+                        (row["transfer_group_id"],),
+                    )
+                    flash("Virement interne (débit et crédit liés) supprimé.", "info")
+                else:
+                    conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
+                    flash(f"Opération « {row['payee']} » supprimée.", "info")
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/import-ofx", methods=["POST"])
+    def import_ofx_route():
+        account_id = _safe_int(request.form.get("account_id"))
+        uploaded = request.files.get("ofx_file")
+        smart_reconcile = "smart_reconcile" in request.form
+
+        if not account_id:
+            flash("Veuillez sélectionner le compte de destination pour l'import OFX.", "danger")
+            return _safe_redirect("transactions")
+
+        if not uploaded or not uploaded.filename:
+            flash("Veuillez sélectionner un fichier .ofx ou .qfx valide.", "danger")
+            return _safe_redirect("transactions")
+
+        raw_bytes = uploaded.read()
+        if not raw_bytes:
+            flash("Le fichier OFX envoyé est vide.", "danger")
+            return _safe_redirect("transactions")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                result = import_ofx_file(
+                    conn=conn,
+                    raw_bytes=raw_bytes,
+                    account_id=account_id,
+                    filename=uploaded.filename,
+                    smart_reconcile=smart_reconcile,
+                )
+        except Exception as exc:
+            flash(f"Erreur lors de l'analyse du fichier OFX : {exc}", "danger")
+            return _safe_redirect("transactions")
+
+        parts = [
+            f"{result.imported_count} nouvelle(s) opération(s)",
+            f"{result.skipped_count} doublon(s) ignoré(s)",
+        ]
+        if result.reconciled_existing_count:
+            parts.append(f"{result.reconciled_existing_count} opération(s) rapprochée(s) avec l'existant")
+        if result.advanced_recurring_count:
+            parts.append(f"{result.advanced_recurring_count} mensualité(s) avancée(s) à l'échéance suivante")
+        if result.statement_balance is not None:
+            parts.append(f"Solde relevé : {format_eur(result.statement_balance)}")
+
+        flash(
+            f"Import OFX terminé ({result.encoding_detected}) : " + " · ".join(parts) + ".",
+            "success" if (result.imported_count > 0 or result.reconciled_existing_count > 0) else "info",
+        )
+        return redirect(url_for("transactions", account_id=account_id))
+
+    @app.route("/accounts/import-qif", methods=["POST"])
+    def import_qif_route():
+        uploaded = request.files.get("qif_file")
+        import_mode = request.form.get("import_mode") or "new"
+        create_account = import_mode != "existing"
+        target_account_id = _safe_int(request.form.get("account_id"))
+        custom_account_name = (request.form.get("account_name") or "").strip() or None
+        date_format = request.form.get("date_format") or "auto"
+        create_categories = bool(request.form.get("create_categories"))
+
+        if not create_account and not target_account_id:
+            flash("Veuillez sélectionner un compte existant ou choisir de créer un nouveau compte.", "danger")
+            return _safe_redirect("dashboard")
+
+        if not uploaded or not uploaded.filename:
+            flash("Veuillez sélectionner un fichier Microsoft Money (.qif).", "danger")
+            return _safe_redirect("dashboard")
+
+        raw_bytes = uploaded.read()
+        if not raw_bytes:
+            flash("Le fichier QIF envoyé est vide.", "danger")
+            return _safe_redirect("dashboard")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                result = import_qif_file(
+                    conn=conn,
+                    raw_bytes=raw_bytes,
+                    filename=uploaded.filename,
+                    create_account=create_account,
+                    target_account_id=target_account_id,
+                    custom_account_name=custom_account_name,
+                    create_categories=create_categories,
+                    date_format=date_format,
+                )
+        except Exception as exc:
+            flash(f"Erreur lors de l'importation QIF : {exc}", "danger")
+            return _safe_redirect("dashboard")
+
+        acc_msg = (
+            f"Compte(s) créé(s) : {', '.join(result.accounts_created)} · "
+            if result.accounts_created
+            else f"Compte(s) : {', '.join(result.accounts_used)} · "
+        )
+        cat_msg = (
+            f" · {result.categories_created} catégorie(s) créée(s)"
+            if result.categories_created > 0
+            else ""
+        )
+        open_msg = (
+            f" · Solde initial : {format_eur(result.opening_balance)}"
+            if result.opening_balance is not None
+            else ""
+        )
+        flash(
+            f"Import Microsoft Money QIF terminé ({result.encoding_detected}, format {result.date_order_used.upper()}) — "
+            f"{acc_msg}{result.imported_count} opération(s) importée(s), "
+            f"{result.skipped_count} doublon(s) ignoré(s){open_msg}{cat_msg}.",
+            "success" if (result.imported_count > 0 or result.accounts_created or result.opening_balance is not None) else "info",
+        )
+        if result.primary_account_id:
+            return redirect(url_for("transactions", account_id=result.primary_account_id))
+        return redirect(url_for("dashboard"))
+
+    # ------------------------------------------------------------------
+    # Recurring Schedules (Mensualités)
+    # ------------------------------------------------------------------
+    @app.route("/recurring")
+    def recurring():
+        today = date.today()
+        with db_session(app.config["DATABASE"]) as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    r.*,
+                    a.name AS account_name,
+                    a.currency AS account_currency,
+                    COALESCE(c.name, 'Non catégorisé') AS category_name,
+                    COALESCE(c.color, '#6c757d') AS category_color,
+                    COALESCE(c.icon, 'bi-tag') AS category_icon
+                FROM recurring_transactions r
+                JOIN accounts a ON a.id = r.account_id
+                LEFT JOIN categories c ON c.id = r.category_id
+                WHERE a.is_archived = 0
+                ORDER BY r.is_active DESC, r.next_due_date ASC, r.id ASC
+                """
+            ).fetchall()
+            rules = [dict(r) for r in rows]
+
+            accounts = get_accounts_with_balances(conn, include_archived=False)
+            categories = get_categories(conn)
+
+            # 6-month upcoming projection
+            horizon_end = today + timedelta(days=183)
+            upcoming = get_upcoming_occurrences(conn, start_date=today, end_date=horizon_end)
+
+        monthly_income_est = 0.0
+        monthly_expense_est = 0.0
+        for rule in rules:
+            if not rule["is_active"]:
+                continue
+            factor = MONTHLY_EQUIVALENT_FACTORS.get(rule["frequency"], 1.0)
+            monthly_val = float(rule["amount"]) * factor
+            if monthly_val >= 0:
+                monthly_income_est += monthly_val
+            else:
+                monthly_expense_est += abs(monthly_val)
+
+        monthly_income_est = round(monthly_income_est, 2)
+        monthly_expense_est = round(monthly_expense_est, 2)
+        monthly_net_est = round(monthly_income_est - monthly_expense_est, 2)
+        recurring_chart_json = _build_recurring_projection_chart(upcoming)
+
+        return render_template(
+            "recurring.html",
+            rules=rules,
+            upcoming=upcoming[:40],
+            accounts=accounts,
+            categories=categories,
+            monthly_income_est=monthly_income_est,
+            monthly_expense_est=monthly_expense_est,
+            monthly_net_est=monthly_net_est,
+            recurring_chart_json=recurring_chart_json,
+        )
+
+    @app.route("/recurring/create", methods=["POST"])
+    def create_recurring():
+        account_id = _safe_int(request.form.get("account_id"))
+        category_id = _safe_int(request.form.get("category_id"))
+        payee = (request.form.get("payee") or "").strip()
+        memo = (request.form.get("memo") or "").strip()
+        tx_sign = request.form.get("tx_sign") or "expense"
+        raw_amount = abs(_safe_float(request.form.get("amount"), 0.0))
+        frequency = request.form.get("frequency") or "monthly"
+        start_date_str = (request.form.get("start_date") or date.today().isoformat()).strip()
+        end_date_str = (request.form.get("end_date") or "").strip() or None
+        auto_create = 1 if request.form.get("auto_create") else 0
+
+        if not account_id or not payee or raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+            flash("Veuillez remplir correctement tous les champs de la mensualité.", "danger")
+            return _safe_redirect("recurring")
+
+        signed_amount = raw_amount if tx_sign == "income" else -raw_amount
+        start_dt = parse_iso_date(start_date_str)
+        day_of_month = start_dt.day
+
+        with db_session(app.config["DATABASE"]) as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO recurring_transactions (
+                    account_id, category_id, payee, memo, amount, frequency,
+                    day_of_month, start_date, end_date, next_due_date, auto_create, is_active
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    account_id,
+                    category_id,
+                    payee,
+                    memo,
+                    signed_amount,
+                    frequency,
+                    day_of_month,
+                    start_dt.isoformat(),
+                    end_date_str,
+                    start_dt.isoformat(),
+                    auto_create,
+                ),
+            )
+            new_id = cursor.lastrowid
+            if auto_create and start_dt <= date.today():
+                created = process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=new_id)
+                if created:
+                    flash(
+                        f"Mensualité « {payee} » créée ({len(created)} échéance(s) générée(s) automatiquement).",
+                        "success",
+                    )
+                    return _safe_redirect("recurring")
+
+        flash(f"Mensualité « {payee} » enregistrée.", "success")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/<int:rec_id>/update", methods=["POST"])
+    def update_recurring(rec_id: int):
+        account_id = _safe_int(request.form.get("account_id"))
+        category_id = _safe_int(request.form.get("category_id"))
+        payee = (request.form.get("payee") or "").strip()
+        memo = (request.form.get("memo") or "").strip()
+        tx_sign = request.form.get("tx_sign") or "expense"
+        raw_amount = abs(_safe_float(request.form.get("amount"), 0.0))
+        frequency = request.form.get("frequency") or "monthly"
+        next_due_str = (request.form.get("next_due_date") or "").strip()
+        end_date_str = (request.form.get("end_date") or "").strip() or None
+        auto_create = 1 if request.form.get("auto_create") else 0
+
+        if not account_id or not payee or raw_amount <= 0 or not next_due_str or frequency not in FREQUENCY_LABELS:
+            flash("Paramètres invalides pour la mensualité.", "danger")
+            return _safe_redirect("recurring")
+
+        signed_amount = raw_amount if tx_sign == "income" else -raw_amount
+        next_dt = parse_iso_date(next_due_str)
+
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute(
+                """
+                UPDATE recurring_transactions
+                SET account_id = ?, category_id = ?, payee = ?, memo = ?, amount = ?,
+                    frequency = ?, day_of_month = ?, next_due_date = ?, end_date = ?, auto_create = ?
+                WHERE id = ?
+                """,
+                (
+                    account_id,
+                    category_id,
+                    payee,
+                    memo,
+                    signed_amount,
+                    frequency,
+                    next_dt.day,
+                    next_dt.isoformat(),
+                    end_date_str,
+                    auto_create,
+                    rec_id,
+                ),
+            )
+        flash(f"Mensualité « {payee} » mise à jour.", "success")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/<int:rec_id>/toggle", methods=["POST"])
+    def toggle_recurring(rec_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute(
+                "SELECT payee, is_active FROM recurring_transactions WHERE id = ?",
+                (rec_id,),
+            ).fetchone()
+            if row:
+                new_state = 0 if row["is_active"] else 1
+                conn.execute(
+                    "UPDATE recurring_transactions SET is_active = ? WHERE id = ?",
+                    (new_state, rec_id),
+                )
+                status_txt = "activée" if new_state else "mise en pause"
+                flash(f"Mensualité « {row['payee']} » {status_txt}.", "info")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/<int:rec_id>/trigger", methods=["POST"])
+    def trigger_recurring(rec_id: int):
+        """Force immediate execution of the next scheduled occurrence of a rule."""
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute(
+                "SELECT * FROM recurring_transactions WHERE id = ?",
+                (rec_id,),
+            ).fetchone()
+            if not row:
+                flash("Mensualité introuvable.", "danger")
+                return _safe_redirect("recurring")
+            due_dt = parse_iso_date(row["next_due_date"])
+            cutoff = max(date.today(), due_dt)
+            created = process_due_recurring(conn, as_of=cutoff, only_auto=False, recurring_id=rec_id)
+            if created:
+                flash(f"{len(created)} échéance(s) comptabilisée(s) pour « {row['payee']} ».", "success")
+            else:
+                flash(f"Aucune nouvelle échéance à générer pour « {row['payee']} ».", "info")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/process-due", methods=["POST"])
+    def process_all_due_recurring():
+        with db_session(app.config["DATABASE"]) as conn:
+            created = process_due_recurring(conn, as_of=date.today(), only_auto=False)
+        if created:
+            flash(f"{len(created)} échéance(s) due(s) comptabilisée(s).", "success")
+        else:
+            flash("Toutes les échéances dues jusqu'à aujourd'hui sont déjà à jour.", "info")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/<int:rec_id>/delete", methods=["POST"])
+    def delete_recurring(rec_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute("SELECT payee FROM recurring_transactions WHERE id = ?", (rec_id,)).fetchone()
+            if row:
+                conn.execute("DELETE FROM recurring_transactions WHERE id = ?", (rec_id,))
+                flash(f"Mensualité « {row['payee']} » supprimée (l'historique passé est conservé).", "info")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/export")
+    def export_recurring():
+        with db_session(app.config["DATABASE"]) as conn:
+            csv_bytes = export_recurring_csv(conn)
+        filename = f"webpymoney_mensualites_{date.today().isoformat()}.csv"
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+
+    @app.route("/recurring/template")
+    def download_recurring_template():
+        with db_session(app.config["DATABASE"]) as conn:
+            first_acc = conn.execute(
+                "SELECT name FROM accounts WHERE is_archived = 0 ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+        acc_name = first_acc["name"] if first_acc else "Compte Courant"
+        csv_bytes = generate_recurring_template_csv(account_name=acc_name)
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=modele_mensualites.csv"},
+        )
+
+    @app.route("/recurring/import", methods=["POST"])
+    def import_recurring_route():
+        uploaded = request.files.get("csv_file")
+        default_account_id = _safe_int(request.form.get("default_account_id"))
+        create_categories = bool(request.form.get("create_categories"))
+        skip_duplicates = bool(request.form.get("skip_duplicates"))
+        materialize_due = bool(request.form.get("materialize_due"))
+
+        if not uploaded or not uploaded.filename:
+            flash("Veuillez sélectionner un fichier CSV de mensualités.", "danger")
+            return _safe_redirect("recurring")
+
+        raw_bytes = uploaded.read()
+        if not raw_bytes:
+            flash("Le fichier CSV envoyé est vide.", "danger")
+            return _safe_redirect("recurring")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                result = import_recurring_csv(
+                    conn=conn,
+                    raw_bytes=raw_bytes,
+                    default_account_id=default_account_id,
+                    create_categories=create_categories,
+                    skip_duplicates=skip_duplicates,
+                )
+                if materialize_due and result.imported_count > 0:
+                    created = process_due_recurring(conn, as_of=date.today(), only_auto=True)
+                    result.materialized_count = len(created)
+        except Exception as exc:
+            flash(f"Erreur lors de l'import des mensualités : {exc}", "danger")
+            return _safe_redirect("recurring")
+
+        extras = []
+        if result.categories_created:
+            extras.append(f"{result.categories_created} catégorie(s) créée(s)")
+        if result.materialized_count:
+            extras.append(f"{result.materialized_count} échéance(s) comptabilisée(s)")
+        extra_str = f" ({', '.join(extras)})" if extras else ""
+
+        flash(
+            f"Import terminé : {result.imported_count} mensualité(s) importée(s), "
+            f"{result.skipped_count} ignorée(s){extra_str}.",
+            "success" if result.imported_count > 0 else "info",
+        )
+        for err in result.errors[:5]:
+            flash(err, "warning")
+        return redirect(url_for("recurring"))
+
+    # ------------------------------------------------------------------
+    # Categories & Budgets
+    # ------------------------------------------------------------------
+    @app.route("/categories")
+    def categories():
+        today = date.today()
+        month_str = (request.args.get("month") or today.strftime("%Y-%m")).strip()
+        try:
+            sel_year, sel_month = [int(p) for p in month_str.split("-")]
+            if not (1 <= sel_month <= 12):
+                raise ValueError
+        except ValueError:
+            sel_year, sel_month = today.year, today.month
+            month_str = f"{sel_year:04d}-{sel_month:02d}"
+
+        month_label = f"{FRENCH_MONTHS[sel_month]} {sel_year}"
+        last_day = calendar.monthrange(sel_year, sel_month)[1]
+        month_start = f"{sel_year:04d}-{sel_month:02d}-01"
+        month_end = f"{sel_year:04d}-{sel_month:02d}-{last_day:02d}"
+
+        with db_session(app.config["DATABASE"]) as conn:
+            cats = get_categories(conn)
+            df_month = _load_transactions_df(conn, start_date=month_start, end_date=month_end)
+
+        spent_by_cat: dict[int, float] = {}
+        income_by_cat: dict[int, float] = {}
+        count_by_cat: dict[int, int] = {}
+
+        if not df_month.empty:
+            valid = df_month[df_month["category_id"].notna()].copy()
+            if not valid.empty:
+                valid["cid"] = valid["category_id"].astype(int)
+                for cid, grp in valid.groupby("cid"):
+                    count_by_cat[cid] = int(len(grp))
+                    spent_by_cat[cid] = round(float(grp[grp["amount"] < 0]["amount"].sum().__abs__()), 2)
+                    income_by_cat[cid] = round(float(grp[grp["amount"] > 0]["amount"].sum()), 2)
+
+        enriched_cats: list[dict[str, Any]] = []
+        total_budget = 0.0
+        total_budget_spent = 0.0
+
+        for c in cats:
+            cid = int(c["id"])
+            spent = spent_by_cat.get(cid, 0.0)
+            received = income_by_cat.get(cid, 0.0)
+            budget = float(c["monthly_budget"] or 0.0)
+            pct = round((spent / budget) * 100.0, 1) if budget > 0 else 0.0
+            if c["type"] == "expense" and budget > 0:
+                total_budget += budget
+                total_budget_spent += spent
+
+            enriched_cats.append(
+                {
+                    **c,
+                    "spent": spent,
+                    "received": received,
+                    "tx_count": count_by_cat.get(cid, 0),
+                    "budget_pct": pct,
+                    "budget_status": "danger" if pct > 100 else ("warning" if pct >= 80 else "success"),
+                }
+            )
+
+        budget_chart_json = _build_budget_chart(enriched_cats, month_label)
+
+        return render_template(
+            "categories.html",
+            categories=enriched_cats,
+            selected_month_str=month_str,
+            month_label=month_label,
+            total_budget=round(total_budget, 2),
+            total_budget_spent=round(total_budget_spent, 2),
+            budget_chart_json=budget_chart_json,
+        )
+
+    @app.route("/categories/create", methods=["POST"])
+    def create_category():
+        name = (request.form.get("name") or "").strip()
+        cat_type = request.form.get("type") or "expense"
+        if cat_type not in ("expense", "income", "transfer"):
+            cat_type = "expense"
+        color = (request.form.get("color") or "#0d6efd").strip()
+        icon = (request.form.get("icon") or "bi-tag").strip()
+        monthly_budget = abs(_safe_float(request.form.get("monthly_budget"), 0.0))
+        keywords = (request.form.get("keywords") or "").strip()
+
+        if not name:
+            flash("Le nom de la catégorie est obligatoire.", "danger")
+            return _safe_redirect("categories")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO categories (name, type, color, icon, monthly_budget, keywords)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (name, cat_type, color, icon, monthly_budget, keywords),
+                )
+            flash(f"Catégorie « {name} » ajoutée.", "success")
+        except sqlite3.IntegrityError:
+            flash(f"Une catégorie nommée « {name} » existe déjà.", "warning")
+        return _safe_redirect("categories")
+
+    @app.route("/categories/<int:cat_id>/update", methods=["POST"])
+    def update_category(cat_id: int):
+        name = (request.form.get("name") or "").strip()
+        cat_type = request.form.get("type") or "expense"
+        if cat_type not in ("expense", "income", "transfer"):
+            cat_type = "expense"
+        color = (request.form.get("color") or "#6c757d").strip()
+        icon = (request.form.get("icon") or "bi-tag").strip()
+        monthly_budget = abs(_safe_float(request.form.get("monthly_budget"), 0.0))
+        keywords = (request.form.get("keywords") or "").strip()
+
+        if not name:
+            flash("Le nom de la catégorie est obligatoire.", "danger")
+            return _safe_redirect("categories")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                conn.execute(
+                    """
+                    UPDATE categories
+                    SET name = ?, type = ?, color = ?, icon = ?, monthly_budget = ?, keywords = ?
+                    WHERE id = ?
+                    """,
+                    (name, cat_type, color, icon, monthly_budget, keywords, cat_id),
+                )
+            flash(f"Catégorie « {name} » mise à jour.", "success")
+        except sqlite3.IntegrityError:
+            flash(f"Une autre catégorie porte déjà le nom « {name} ».", "warning")
+        return _safe_redirect("categories")
+
+    @app.route("/categories/<int:cat_id>/delete", methods=["POST"])
+    def delete_category(cat_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute("SELECT name FROM categories WHERE id = ?", (cat_id,)).fetchone()
+            if row:
+                conn.execute("DELETE FROM categories WHERE id = ?", (cat_id,))
+                flash(f"Catégorie « {row['name']} » supprimée.", "info")
+        return _safe_redirect("categories")
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "6100"))
+    debug = os.environ.get("FLASK_DEBUG", "1") == "1"
+    app.run(host=host, port=port, debug=debug)

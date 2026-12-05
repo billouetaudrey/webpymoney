@@ -1,0 +1,6 @@
+compte;type;libelle;montant;frequence;categorie;date_debut;date_fin;prochaine_echeance;auto;actif;memo
+Compte Courant;revenu;Salaire;2500,00;mensuel;Salaire & Revenus;28/12/2026;;;oui;oui;Virement employeur
+Compte Courant;depense;Loyer Appartement;850,00;mensuel;Logement & Loyer;05/12/2026;;;oui;oui;Loyer mensuel
+Compte Courant;depense;Électricité EDF;95,50;mensuel;Factures & Énergie;10/12/2026;;;oui;oui;Échéancier mensuel
+Compte Courant;depense;Abonnement Streaming;13,49;mensuel;Abonnements & Multimédia;15/12/2026;;;oui;oui;
+Compte Courant;depense;Assurance Auto;420,00;annuel;Transport & Carburant;01/01/2027;31/12/2028;;oui;oui;Cotisation annuelle

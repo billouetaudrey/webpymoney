@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="fr" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}WebPyMoney{% endblock %} — Gestion financière</title>
+
+  <script>
+    (function () {
+      const saved = localStorage.getItem("pymoney_theme");
+      const preferred = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.setAttribute("data-bs-theme", saved || preferred);
+    })();
+  </script>
+
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+
+  <style>
+    :root {
+      --pymoney-sidebar-width: 268px;
+    }
+    body {
+      min-height: 100vh;
+      background-color: var(--bs-tertiary-bg);
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    .sidebar-desktop {
+      width: var(--pymoney-sidebar-width);
+      min-height: 100vh;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background-color: var(--bs-body-bg);
+      border-right: 1px solid var(--bs-border-color);
+    }
+    .nav-pills .nav-link {
+      color: var(--bs-body-color);
+      border-radius: 0.6rem;
+      font-weight: 500;
+      padding: 0.55rem 0.85rem;
+    }
+    .nav-pills .nav-link:hover {
+      background-color: var(--bs-tertiary-bg);
+    }
+    .nav-pills .nav-link.active {
+      background-color: var(--bs-primary);
+      color: #fff;
+    }
+    .account-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .card {
+      border-radius: 0.85rem;
+      border: 1px solid var(--bs-border-color-translucent);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+    }
+    .kpi-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 0.75rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.25rem;
+    }
+    .table > :not(caption) > * > * {
+      vertical-align: middle;
+    }
+    .reconcile-btn {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  </style>
+  {% block head_extra %}{% endblock %}
+</head>
+<body>
+<div class="d-flex">
+  <!-- Desktop Sidebar -->
+  <aside class="sidebar-desktop d-none d-lg-flex flex-column p-3">
+    <a href="{{ url_for('dashboard') }}" class="d-flex align-items-center gap-2 text-decoration-none text-body mb-3 px-1">
+      <span class="bg-primary text-white rounded-3 d-inline-flex align-items-center justify-content-center" style="width:36px;height:36px;">
+        <i class="bi bi-wallet2 fs-5"></i>
+      </span>
+      <div>
+        <div class="fw-bold fs-5 lh-1">WebPyMoney</div>
+        <small class="text-body-secondary">Finances personnelles</small>
+      </div>
+    </a>
+
+    <div class="card bg-body-tertiary border-0 p-3 mb-3">
+      <div class="small text-body-secondary">Patrimoine net actif</div>
+      <div class="fs-5 fw-bold tabular-nums {% if total_balance >= 0 %}text-success{% else %}text-danger{% endif %}">
+        {{ total_balance | eur }}
+      </div>
+    </div>
+
+    <ul class="nav nav-pills flex-column gap-1 mb-4">
+      <li class="nav-item">
+        <a class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}">
+          <i class="bi bi-speedometer2 me-2"></i>Tableau de bord
+        </a>
+      </li>
+      <li class="nav-item">
+        <a class="nav-link {% if request.endpoint == 'evolution' %}active{% endif %}" href="{{ url_for('evolution') }}">
+          <i class="bi bi-graph-up-arrow me-2"></i>Évolution
+        </a>
+      </li>
+      <li class="nav-item">
+        <a class="nav-link {% if request.endpoint == 'transactions' %}active{% endif %}" href="{{ url_for('transactions') }}">
+          <i class="bi bi-list-ul me-2"></i>Opérations
+        </a>
+      </li>
+      <li class="nav-item">
+        <a class="nav-link {% if request.endpoint == 'recurring' %}active{% endif %}" href="{{ url_for('recurring') }}">
+          <i class="bi bi-arrow-repeat me-2"></i>Mensualités
+        </a>
+      </li>
+      <li class="nav-item">
+        <a class="nav-link {% if request.endpoint == 'categories' %}active{% endif %}" href="{{ url_for('categories') }}">
+          <i class="bi bi-tags me-2"></i>Catégories &amp; Budgets
+        </a>
+      </li>
+    </ul>
+
+    <div class="d-flex align-items-center justify-content-between px-1 mb-2">
+      <a href="{{ url_for('accounts_page') }}"
+         class="text-uppercase small fw-semibold text-decoration-none d-inline-flex align-items-center gap-1 {% if request.endpoint == 'accounts_page' %}text-primary{% else %}text-body-secondary{% endif %}"
+         title="Afficher et gérer tous les comptes">
+        <span>Mes comptes</span>
+        <i class="bi bi-chevron-right small"></i>
+      </a>
+      <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" data-bs-toggle="modal" data-bs-target="#modalNewAccount" title="Nouveau compte">
+        <i class="bi bi-plus-circle"></i>
+      </button>
+    </div>
+    <div class="list-group list-group-flush small mb-auto">
+      {% for acc in nav_accounts %}
+      <div class="list-group-item bg-transparent border-0 px-1 py-2 d-flex justify-content-between align-items-center rounded gap-1">
+        <a href="{{ url_for('transactions', account_id=acc.id) }}" class="d-flex align-items-center gap-2 text-truncate text-decoration-none text-body flex-grow-1" style="min-width: 0;">
+          <span class="account-dot" style="background-color: {{ acc.color }};"></span>
+          <span class="text-truncate">{{ acc.name }}</span>
+        </a>
+        <span class="fw-semibold tabular-nums text-nowrap {% if acc.current_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+          {{ acc.current_balance | eur }}
+        </span>
+        <button type="button"
+          class="btn btn-sm btn-link text-body-secondary p-0 ms-1 edit-account-btn"
+          data-bs-toggle="modal" data-bs-target="#modalEditAccount"
+          data-id="{{ acc.id }}"
+          data-name="{{ acc.name }}"
+          data-bank="{{ acc.bank_name }}"
+          data-number="{{ acc.account_number }}"
+          data-type="{{ acc.account_type }}"
+          data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
+          data-color="{{ acc.color }}"
+          title="Renommer / Modifier {{ acc.name }}">
+          <i class="bi bi-pencil"></i>
+        </button>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="pt-3 border-top mt-3 d-grid gap-2">
+      <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
+        <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
+      </button>
+      <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+        <i class="bi bi-filetype-raw me-1"></i>Importer depuis Money (QIF)
+      </button>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <div class="flex-grow-1 d-flex flex-column min-vh-100" style="min-width: 0;">
+    <!-- Top Header -->
+    <header class="navbar navbar-expand-lg bg-body border-bottom sticky-top px-3 py-2">
+      <div class="container-fluid px-0">
+        <div class="d-flex align-items-center gap-2 d-lg-none">
+          <button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#mobileSidebar" aria-label="Menu">
+            <i class="bi bi-list fs-5"></i>
+          </button>
+          <a class="navbar-brand fw-bold mb-0 h1 fs-5" href="{{ url_for('dashboard') }}">
+            <i class="bi bi-wallet2 text-primary me-1"></i>WebPyMoney
+          </a>
+        </div>
+
+        <div class="d-none d-lg-block">
+          <h1 class="h5 mb-0 fw-semibold">{% block page_heading %}Tableau de bord{% endblock %}</h1>
+        </div>
+
+        <div class="d-flex align-items-center gap-2 ms-auto flex-wrap">
+          <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalNewTransaction">
+            <i class="bi bi-plus-lg me-1"></i><span class="d-none d-sm-inline">Nouvelle opération</span>
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTransfer">
+            <i class="bi bi-arrow-left-right me-1"></i><span class="d-none d-md-inline">Virement</span>
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
+            <i class="bi bi-file-earmark-arrow-up"></i>
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="themeToggleBtn" title="Basculer thème clair/sombre">
+            <i class="bi bi-moon-stars" id="themeToggleIcon"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Mobile Offcanvas Sidebar -->
+    <div class="offcanvas offcanvas-start d-lg-none" tabindex="-1" id="mobileSidebar">
+      <div class="offcanvas-header border-bottom">
+        <h5 class="offcanvas-title fw-bold"><i class="bi bi-wallet2 text-primary me-2"></i>WebPyMoney</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="offcanvas"></button>
+      </div>
+      <div class="offcanvas-body d-flex flex-column">
+        <div class="card bg-body-tertiary border-0 p-3 mb-3">
+          <div class="small text-body-secondary">Patrimoine net actif</div>
+          <div class="fs-5 fw-bold tabular-nums {% if total_balance >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ total_balance | eur }}
+          </div>
+        </div>
+        <ul class="nav nav-pills flex-column gap-1 mb-4">
+          <li class="nav-item">
+            <a class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}">
+              <i class="bi bi-speedometer2 me-2"></i>Tableau de bord
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link {% if request.endpoint == 'evolution' %}active{% endif %}" href="{{ url_for('evolution') }}">
+              <i class="bi bi-graph-up-arrow me-2"></i>Évolution
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link {% if request.endpoint == 'transactions' %}active{% endif %}" href="{{ url_for('transactions') }}">
+              <i class="bi bi-list-ul me-2"></i>Opérations
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link {% if request.endpoint == 'recurring' %}active{% endif %}" href="{{ url_for('recurring') }}">
+              <i class="bi bi-arrow-repeat me-2"></i>Mensualités
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link {% if request.endpoint == 'categories' %}active{% endif %}" href="{{ url_for('categories') }}">
+              <i class="bi bi-tags me-2"></i>Catégories &amp; Budgets
+            </a>
+          </li>
+        </ul>
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <a href="{{ url_for('accounts_page') }}"
+             class="small fw-semibold text-uppercase text-decoration-none d-inline-flex align-items-center gap-1 {% if request.endpoint == 'accounts_page' %}text-primary{% else %}text-body-secondary{% endif %}">
+            <span>Mes comptes</span>
+            <i class="bi bi-chevron-right small"></i>
+          </a>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">+ Compte</button>
+        </div>
+        {% for acc in nav_accounts %}
+        <a href="{{ url_for('transactions', account_id=acc.id) }}" class="d-flex justify-content-between py-2 text-decoration-none text-body border-bottom">
+          <span><span class="account-dot me-2" style="background-color: {{ acc.color }};"></span>{{ acc.name }}</span>
+          <span class="fw-semibold tabular-nums">{{ acc.current_balance | eur }}</span>
+        </a>
+        {% endfor %}
+        <div class="pt-3 mt-auto d-grid gap-2">
+          <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
+            <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
+          </button>
+          <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+            <i class="bi bi-box-arrow-in-down me-1"></i>Importer depuis Money (QIF)
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <main class="container-fluid p-3 p-lg-4 flex-grow-1">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="mb-3">
+            {% for category, msg in messages %}
+              <div class="alert alert-{{ category }} alert-dismissible fade show shadow-sm" role="alert">
+                {{ msg }}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fermer"></button>
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+
+<!-- Modal: Nouveau compte -->
+<div class="modal fade" id="modalNewAccount" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('create_account') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-bank me-2"></i>Nouveau compte bancaire</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-12">
+          <label class="form-label">Nom du compte *</label>
+          <input type="text" name="name" class="form-control" placeholder="Ex. Compte Joint, Livret A..." required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Banque</label>
+          <input type="text" name="bank_name" class="form-control" placeholder="Ex. Crédit Agricole, BoursoBank">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Numéro de compte (OFX)</label>
+          <input type="text" name="account_number" class="form-control" placeholder="Optionnel">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Type de compte</label>
+          <select name="account_type" class="form-select">
+            {% for key, label in account_type_labels.items() %}
+              <option value="{{ key }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Solde initial (€)</label>
+          <input type="text" name="initial_balance" class="form-control" value="0.00" required>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label">Couleur</label>
+          <input type="color" name="color" class="form-control form-control-color w-100" value="#0d6efd">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Créer le compte</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Nouvelle opération -->
+<div class="modal fade" id="modalNewTransaction" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('create_transaction') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-plus-circle me-2"></i>Nouvelle opération</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label">Type *</label>
+          <select name="tx_sign" class="form-select">
+            <option value="expense" selected>Dépense (-)</option>
+            <option value="income">Revenu (+)</option>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Montant (€) *</label>
+          <input type="text" name="amount" class="form-control" placeholder="45,90" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Compte *</label>
+          <select name="account_id" class="form-select" required>
+            {% for acc in nav_accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Date *</label>
+          <input type="date" name="date" class="form-control" value="{{ today_iso }}" required>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Tiers / Libellé *</label>
+          <input type="text" name="payee" class="form-control" placeholder="Ex. Carrefour, EDF, Salaire..." required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Catégorie</label>
+          <select name="category_id" class="form-select">
+            <option value="">-- Non catégorisé --</option>
+            {% for cat in nav_categories %}
+              <option value="{{ cat.id }}">{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Notes / Mémo</label>
+          <input type="text" name="memo" class="form-control" placeholder="Optionnel">
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="is_reconciled" id="newTxReconciled">
+            <label class="form-check-label" for="newTxReconciled">Marquer comme rapprochée (pointée)</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Virement interne -->
+<div class="modal fade" id="modalTransfer" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('create_transfer') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-left-right me-2"></i>Virement interne entre comptes</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label">Compte émetteur *</label>
+          <select name="from_account_id" class="form-select" required>
+            {% for acc in nav_accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }} ({{ acc.current_balance | eur }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Compte destinataire *</label>
+          <select name="to_account_id" class="form-select" required>
+            {% for acc in nav_accounts %}
+              <option value="{{ acc.id }}" {% if loop.index == 2 %}selected{% endif %}>{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Montant (€) *</label>
+          <input type="text" name="amount" class="form-control" placeholder="200,00" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Date *</label>
+          <input type="date" name="date" class="form-control" value="{{ today_iso }}" required>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Libellé / Motif</label>
+          <input type="text" name="memo" class="form-control" placeholder="Ex. Épargne mensuelle">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Effectuer le virement</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Import OFX -->
+<div class="modal fade" id="modalImportOfx" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('import_ofx_route') }}" enctype="multipart/form-data">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-file-earmark-arrow-up me-2"></i>Importer un relevé OFX / QFX</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-12">
+          <div class="alert alert-info small mb-0">
+            <i class="bi bi-info-circle me-1"></i>
+            Supporte les relevés des banques françaises en <strong>ISO-8859-1</strong>, <strong>Windows-1252</strong> et <strong>UTF-8</strong>, avec dédoublonnage automatique (FITID) et catégorisation par mots-clés.
+          </div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Compte de destination *</label>
+          <select name="account_id" class="form-select" required>
+            {% for acc in nav_accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }} ({{ acc.bank_name or account_type_labels.get(acc.account_type, '') }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Fichier OFX *</label>
+          <input type="file" name="ofx_file" class="form-control" accept=".ofx,.qfx,.OFX,.QFX" required>
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="smart_reconcile" id="ofxSmartReconcile" checked>
+            <label class="form-check-label small" for="ofxSmartReconcile">
+              Rapprochement intelligent avec les mensualités (fusionne les échéances déjà créées à ±10 jours et avance la prochaine échéance si payée plus tôt)
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Lancer l'importation</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Import Microsoft Money QIF -->
+<div class="modal fade" id="modalImportQif" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('import_qif_route') }}" enctype="multipart/form-data">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-box-arrow-in-down me-2 text-success"></i>Importer depuis Microsoft Money (QIF)</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-12">
+          <div class="alert alert-success small mb-0">
+            <i class="bi bi-info-circle me-1"></i>
+            Compatible avec les exports <strong>.qif</strong> de Microsoft Money (encodages <strong>Windows-1252</strong>, <strong>ISO-8859-1</strong> et <strong>UTF-8</strong>), incluant catégories, opérations ventilées, pointage et virements <code>[Compte]</code>.
+          </div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Destination *</label>
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="import_mode" id="qifModeNew" value="new" checked>
+            <label class="form-check-label" for="qifModeNew">
+              Créer automatiquement le(s) compte(s) depuis le fichier QIF
+            </label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="import_mode" id="qifModeExisting" value="existing" {% if not nav_accounts %}disabled{% endif %}>
+            <label class="form-check-label" for="qifModeExisting">
+              Importer dans un compte existant
+            </label>
+          </div>
+        </div>
+        <div class="col-12" id="qifNewNameGroup">
+          <label class="form-label">Nom du nouveau compte (optionnel)</label>
+          <input type="text" name="account_name" class="form-control" placeholder="Laisser vide pour utiliser le nom du fichier / QIF">
+        </div>
+        <div class="col-12 d-none" id="qifExistingAccountGroup">
+          <label class="form-label">Compte existant *</label>
+          <select name="account_id" id="qifExistingSelect" class="form-select">
+            {% for acc in nav_accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }} ({{ acc.bank_name or account_type_labels.get(acc.account_type, '') }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Format des dates QIF</label>
+          <select name="date_format" class="form-select">
+            <option value="auto" selected>Auto (JJ/MM prioritaire)</option>
+            <option value="dmy">JJ/MM/AAAA (France)</option>
+            <option value="mdy">MM/JJ/AAAA (US)</option>
+          </select>
+        </div>
+        <div class="col-md-6 d-flex align-items-end">
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" name="create_categories" id="qifCreateCats" checked>
+            <label class="form-check-label small" for="qifCreateCats">Créer les catégories manquantes</label>
+          </div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Fichier Microsoft Money (.qif) *</label>
+          <input type="file" name="qif_file" class="form-control" accept=".qif,.QIF" required>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-success">Importer le compte</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Edit / Rename Account (available globally) -->
+<div class="modal fade" id="modalEditAccount" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="editAccountForm" method="post">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-pencil-square me-2 text-primary"></i>Renommer / Modifier le compte</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-12">
+          <label class="form-label">Nom du compte *</label>
+          <input type="text" name="name" id="editAccName" class="form-control" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Banque</label>
+          <input type="text" name="bank_name" id="editAccBank" class="form-control">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Numéro de compte (OFX)</label>
+          <input type="text" name="account_number" id="editAccNumber" class="form-control">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Type de compte</label>
+          <select name="account_type" id="editAccType" class="form-select">
+            {% for key, label in account_type_labels.items() %}
+              <option value="{{ key }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Solde initial (€)</label>
+          <input type="text" name="initial_balance" id="editAccInitial" class="form-control" required>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label">Couleur</label>
+          <input type="color" name="color" id="editAccColor" class="form-control form-control-color w-100">
+        </div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <button type="button" class="btn btn-outline-danger" id="editAccDeleteBtn">
+          <i class="bi bi-trash me-1"></i>Supprimer ce compte
+        </button>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+          <button type="submit" class="btn btn-primary">Enregistrer</button>
+        </div>
+      </div>
+    </form>
+    <form id="deleteAccountFromModalForm" method="post" class="d-none"></form>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+  const pymoneyChartIds = [];
+
+  function getThemeColors() {
+    const isDark = document.documentElement.getAttribute("data-bs-theme") === "dark";
+    return {
+      textColor: isDark ? "#dee2e6" : "#212529",
+      gridColor: isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)",
+      zeroColor: isDark ? "rgba(255,255,255,0.25)" : "rgba(0,0,0,0.22)",
+      hoverBg: isDark ? "#1e2125" : "#ffffff",
+      hoverBorder: isDark ? "#495057" : "#ced4da",
+      hoverText: isDark ? "#f8f9fa" : "#212529"
+    };
+  }
+
+  function renderPyMoneyChart(containerId, figJson) {
+    const el = document.getElementById(containerId);
+    if (!el || !figJson) return;
+    const theme = getThemeColors();
+    const layout = Object.assign({}, figJson.layout || {});
+    layout.font = Object.assign({}, layout.font || {}, { color: theme.textColor, family: "system-ui, -apple-system, sans-serif" });
+    layout.hoverlabel = Object.assign({}, layout.hoverlabel || {}, {
+      bgcolor: theme.hoverBg,
+      bordercolor: theme.hoverBorder,
+      font: { color: theme.hoverText, family: "system-ui, -apple-system, sans-serif" }
+    });
+    if (layout.xaxis) {
+      layout.xaxis = Object.assign({}, layout.xaxis, { gridcolor: theme.gridColor, zerolinecolor: theme.zeroColor });
+    }
+    if (layout.yaxis) {
+      layout.yaxis = Object.assign({}, layout.yaxis, { gridcolor: theme.gridColor, zerolinecolor: theme.zeroColor });
+    }
+    Plotly.newPlot(el, figJson.data || [], layout, { responsive: true, displayModeBar: false });
+    if (!pymoneyChartIds.includes(containerId)) {
+      pymoneyChartIds.push(containerId);
+    }
+  }
+
+  function updateThemeUI() {
+    const isDark = document.documentElement.getAttribute("data-bs-theme") === "dark";
+    const icon = document.getElementById("themeToggleIcon");
+    if (icon) {
+      icon.className = isDark ? "bi bi-sun" : "bi bi-moon-stars";
+    }
+    const theme = getThemeColors();
+    pymoneyChartIds.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && el.data) {
+        Plotly.relayout(el, {
+          "font.color": theme.textColor,
+          "hoverlabel.bgcolor": theme.hoverBg,
+          "hoverlabel.bordercolor": theme.hoverBorder,
+          "hoverlabel.font.color": theme.hoverText,
+          "xaxis.gridcolor": theme.gridColor,
+          "yaxis.gridcolor": theme.gridColor,
+          "xaxis.zerolinecolor": theme.zeroColor,
+          "yaxis.zerolinecolor": theme.zeroColor
+        });
+      }
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    updateThemeUI();
+    const toggleBtn = document.getElementById("themeToggleBtn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        const current = document.documentElement.getAttribute("data-bs-theme");
+        const next = current === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-bs-theme", next);
+        localStorage.setItem("pymoney_theme", next);
+        updateThemeUI();
+      });
+    }
+
+    const qifModeNew = document.getElementById("qifModeNew");
+    const qifModeExisting = document.getElementById("qifModeExisting");
+    const qifNewNameGroup = document.getElementById("qifNewNameGroup");
+    const qifExistingGroup = document.getElementById("qifExistingAccountGroup");
+    const syncQifMode = () => {
+      if (!qifModeNew || !qifModeExisting) return;
+      const isNew = qifModeNew.checked;
+      qifNewNameGroup.classList.toggle("d-none", !isNew);
+      qifExistingGroup.classList.toggle("d-none", isNew);
+    };
+    if (qifModeNew && qifModeExisting) {
+      qifModeNew.addEventListener("change", syncQifMode);
+      qifModeExisting.addEventListener("change", syncQifMode);
+      syncQifMode();
+    }
+
+    document.querySelectorAll(".edit-account-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset;
+        document.getElementById("editAccountForm").action = `/accounts/${d.id}/update`;
+        document.getElementById("deleteAccountFromModalForm").action = `/accounts/${d.id}/delete`;
+        document.getElementById("editAccName").value = d.name || "";
+        document.getElementById("editAccBank").value = d.bank || "";
+        document.getElementById("editAccNumber").value = d.number || "";
+        document.getElementById("editAccType").value = d.type || "checking";
+        document.getElementById("editAccInitial").value = d.initial || "0.00";
+        document.getElementById("editAccColor").value = d.color || "#0d6efd";
+      });
+    });
+
+    const editModalEl = document.getElementById("modalEditAccount");
+    if (editModalEl) {
+      editModalEl.addEventListener("shown.bs.modal", () => {
+        const input = document.getElementById("editAccName");
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      });
+    }
+
+    const editAccDeleteBtn = document.getElementById("editAccDeleteBtn");
+    if (editAccDeleteBtn) {
+      editAccDeleteBtn.addEventListener("click", () => {
+        const accName = document.getElementById("editAccName").value || "ce compte";
+        if (confirm(`Supprimer définitivement « ${accName} » et toutes ses opérations ?`)) {
+          document.getElementById("deleteAccountFromModalForm").submit();
+        }
+      });
+    }
+  });
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

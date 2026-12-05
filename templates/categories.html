@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+{% block title %}Catégories &amp; Budgets{% endblock %}
+{% block page_heading %}Catégories &amp; Suivi des budgets{% endblock %}
+
+{% block content %}
+<!-- Filter & KPI Header -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-4">
+    <form method="get" action="{{ url_for('categories') }}" class="card p-3 h-100 d-flex flex-column justify-content-center">
+      <label class="form-label small text-body-secondary mb-1">Mois analysé</label>
+      <div class="d-flex gap-2">
+        <input type="month" name="month" class="form-control form-control-sm" value="{{ selected_month_str }}" onchange="this.form.submit()">
+        <button type="submit" class="btn btn-primary btn-sm">Afficher</button>
+      </div>
+    </form>
+  </div>
+  <div class="col-md-4 col-lg-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Budget mensuel total défini</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1">{{ total_budget | eur }}</div>
+      <small class="text-body-secondary">{{ month_label }}</small>
+    </div>
+  </div>
+  <div class="col-md-4 col-lg-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Consommé sur catégories budgétées</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1 {% if total_budget > 0 and total_budget_spent > total_budget %}text-danger{% else %}text-primary{% endif %}">
+        {{ total_budget_spent | eur }}
+      </div>
+      {% if total_budget > 0 %}
+        <small class="text-body-secondary">Reste : {{ (total_budget - total_budget_spent) | eur }}</small>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- Budget Comparison Chart -->
+<div class="card p-3 mb-4">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bar-chart-steps me-2 text-primary"></i>Consommation vs Budgets ({{ month_label }})</h2>
+    <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalNewCategory">
+      <i class="bi bi-plus-lg me-1"></i>Nouvelle catégorie
+    </button>
+  </div>
+  <div id="budgetChart" style="min-height: 300px;"></div>
+</div>
+
+<!-- Categories Table -->
+<div class="card p-3">
+  <h2 class="h6 fw-semibold mb-3"><i class="bi bi-tags me-2 text-primary"></i>Liste des catégories &amp; règles d'auto-catégorisation OFX</h2>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead>
+        <tr class="small text-body-secondary">
+          <th>Catégorie</th>
+          <th>Type</th>
+          <th>Mots-clés OFX</th>
+          <th class="text-end">Opérations</th>
+          <th class="text-end">Réalisé ({{ month_label }})</th>
+          <th style="min-width: 190px;">Budget mensuel</th>
+          <th class="text-end">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for cat in categories %}
+        <tr>
+          <td>
+            <span class="badge rounded-pill fs-6 fw-normal px-2 py-1" style="background-color: {{ cat.color }}22; color: {{ cat.color }};">
+              <i class="bi {{ cat.icon }} me-1"></i>{{ cat.name }}
+            </span>
+          </td>
+          <td class="small">
+            {% if cat.type == 'income' %}
+              <span class="badge text-bg-success-subtle text-success">Revenu</span>
+            {% elif cat.type == 'transfer' %}
+              <span class="badge text-bg-secondary">Virement</span>
+            {% else %}
+              <span class="badge text-bg-danger-subtle text-danger">Dépense</span>
+            {% endif %}
+          </td>
+          <td class="small text-body-secondary" style="max-width: 240px;">
+            <span class="text-truncate d-inline-block w-100" title="{{ cat.keywords }}">{{ cat.keywords or '—' }}</span>
+          </td>
+          <td class="text-end small tabular-nums">{{ cat.tx_count }}</td>
+          <td class="text-end fw-semibold tabular-nums">
+            {% if cat.type == 'income' %}
+              <span class="text-success">+{{ cat.received | eur }}</span>
+            {% else %}
+              <span class="{% if cat.spent > 0 %}text-danger{% else %}text-body-secondary{% endif %}">-{{ cat.spent | eur }}</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if cat.type == 'expense' and cat.monthly_budget > 0 %}
+              <div class="d-flex justify-content-between small tabular-nums mb-1">
+                <span>{{ cat.budget_pct }} %</span>
+                <span class="text-body-secondary">{{ cat.monthly_budget | eur }}</span>
+              </div>
+              <div class="progress" style="height: 6px;">
+                <div class="progress-bar bg-{{ cat.budget_status }}" role="progressbar" style="width: {{ [cat.budget_pct, 100]|min }}%;"></div>
+              </div>
+            {% else %}
+              <span class="small text-body-secondary">Aucun budget</span>
+            {% endif %}
+          </td>
+          <td class="text-end text-nowrap">
+            <button type="button" class="btn btn-sm btn-outline-secondary edit-cat-btn"
+              data-bs-toggle="modal" data-bs-target="#modalEditCategory"
+              data-id="{{ cat.id }}"
+              data-name="{{ cat.name }}"
+              data-type="{{ cat.type }}"
+              data-color="{{ cat.color }}"
+              data-icon="{{ cat.icon }}"
+              data-budget="{{ '%.2f'|format(cat.monthly_budget) }}"
+              data-keywords="{{ cat.keywords }}"
+              title="Modifier">
+              <i class="bi bi-pencil"></i>
+            </button>
+            <form method="post" action="{{ url_for('delete_category', cat_id=cat.id) }}" class="d-inline" onsubmit="return confirm('Supprimer cette catégorie ? Les opérations associées seront conservées sans catégorie.');">
+              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer">
+                <i class="bi bi-trash"></i>
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Modal: New Category -->
+<div class="modal fade" id="modalNewCategory" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('create_category') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-tag me-2"></i>Nouvelle catégorie</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-8">
+          <label class="form-label">Nom *</label>
+          <input type="text" name="name" class="form-control" placeholder="Ex. Vacances, Bricolage..." required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Type *</label>
+          <select name="type" class="form-select">
+            <option value="expense" selected>Dépense</option>
+            <option value="income">Revenu</option>
+            <option value="transfer">Virement</option>
+          </select>
+        </div>
+        <div class="col-md-5">
+          <label class="form-label">Budget mensuel (€)</label>
+          <input type="text" name="monthly_budget" class="form-control" value="0.00">
+        </div>
+        <div class="col-md-5">
+          <label class="form-label">Icône Bootstrap</label>
+          <input type="text" name="icon" class="form-control" value="bi-tag" placeholder="bi-cart4">
+        </div>
+        <div class="col-md-2">
+          <label class="form-label">Couleur</label>
+          <input type="color" name="color" class="form-control form-control-color w-100" value="#0d6efd">
+        </div>
+        <div class="col-12">
+          <label class="form-label">Mots-clés OFX (séparés par des virgules)</label>
+          <input type="text" name="keywords" class="form-control" placeholder="Ex. airbnb, booking, sncf">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Créer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Edit Category -->
+<div class="modal fade" id="modalEditCategory" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="editCatForm" method="post">
+      <div class="modal-header">
+        <h5 class="modal-title">Modifier la catégorie</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-8">
+          <label class="form-label">Nom *</label>
+          <input type="text" name="name" id="editCatName" class="form-control" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Type *</label>
+          <select name="type" id="editCatType" class="form-select">
+            <option value="expense">Dépense</option>
+            <option value="income">Revenu</option>
+            <option value="transfer">Virement</option>
+          </select>
+        </div>
+        <div class="col-md-5">
+          <label class="form-label">Budget mensuel (€)</label>
+          <input type="text" name="monthly_budget" id="editCatBudget" class="form-control">
+        </div>
+        <div class="col-md-5">
+          <label class="form-label">Icône Bootstrap</label>
+          <input type="text" name="icon" id="editCatIcon" class="form-control">
+        </div>
+        <div class="col-md-2">
+          <label class="form-label">Couleur</label>
+          <input type="color" name="color" id="editCatColor" class="form-control form-control-color w-100">
+        </div>
+        <div class="col-12">
+          <label class="form-label">Mots-clés OFX (séparés par des virgules)</label>
+          <input type="text" name="keywords" id="editCatKeywords" class="form-control">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    renderPyMoneyChart("budgetChart", {{ budget_chart_json | safe }});
+
+    document.querySelectorAll(".edit-cat-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset;
+        document.getElementById("editCatForm").action = `/categories/${d.id}/update`;
+        document.getElementById("editCatName").value = d.name;
+        document.getElementById("editCatType").value = d.type;
+        document.getElementById("editCatBudget").value = d.budget;
+        document.getElementById("editCatIcon").value = d.icon;
+        document.getElementById("editCatColor").value = d.color;
+        document.getElementById("editCatKeywords").value = d.keywords || "";
+      });
+    });
+  });
+</script>
+{% endblock %}

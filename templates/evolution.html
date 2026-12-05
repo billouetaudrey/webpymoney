@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+{% block title %}Évolution du solde{% endblock %}
+{% block page_heading %}Évolution &amp; Projection du solde{% endblock %}
+
+{% block content %}
+<!-- Top Filters -->
+<form method="get" action="{{ url_for('evolution') }}" class="card p-3 mb-4">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-4">
+      <label class="form-label small text-body-secondary mb-1">Compte affiché</label>
+      <select name="account_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        <option value="">Tous les comptes actifs ({{ active_accounts|length }})</option>
+        {% for acc in active_accounts %}
+          <option value="{{ acc.id }}" {% if selected_account_id == acc.id %}selected{% endif %}>
+            {{ acc.name }} ({{ acc.current_balance | eur }})
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Mois (raccourci)</label>
+      <select name="month" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for m in range(1, 13) %}
+          <option value="{{ m }}" {% if selected_month == m %}selected{% endif %}>{{ french_months[m] }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Année (raccourci)</label>
+      <select name="year" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for y in available_years %}
+          <option value="{{ y }}" {% if selected_year == y %}selected{% endif %}>{{ y }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-8 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Horizon prédéfini</label>
+      <select name="forecast_months" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for opt in forecast_options %}
+          <option value="{{ opt.months }}" {% if forecast_months == opt.months %}selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-4 col-md-2 text-md-end">
+      <a href="{{ url_for('evolution') }}" class="btn btn-sm btn-outline-secondary w-100">
+        <i class="bi bi-arrow-counterclockwise me-1"></i>Réinitialiser
+      </a>
+    </div>
+  </div>
+</form>
+
+<!-- Period KPI Cards -->
+<div class="row g-3 mb-4">
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Solde actuel (aujourd'hui)</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1 {% if selected_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+        {{ selected_balance | eur }}
+      </div>
+      <div class="small text-body-secondary mt-1">{{ today_iso | date_fr }}</div>
+    </div>
+  </div>
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Solde début de période</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1">{{ forecast_start_balance | eur }}</div>
+      <div class="small text-body-secondary mt-1">Au {{ forecast_start_iso | date_fr }}</div>
+    </div>
+  </div>
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Solde fin de période</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1 {% if projected_end_balance >= 0 %}text-success{% else %}text-danger{% endif %}">
+        {{ projected_end_balance | eur }}
+      </div>
+      <div class="small text-body-secondary mt-1">Au {{ forecast_end_iso | date_fr }}</div>
+    </div>
+  </div>
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Variation sur la période</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1 {% if forecast_delta >= 0 %}text-success{% else %}text-danger{% endif %}">
+        {{ forecast_delta | eur(true) }}
+      </div>
+      <div class="small text-body-secondary mt-1">
+        +{{ period_income | eur }} / -{{ period_expense | eur }}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Detailed Balance Curve with Presets & Manual Du/Au -->
+<div class="card p-3 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2 border-bottom">
+    <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Périodes prédéfinies">
+      <a href="{{ url_for('evolution', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='today') }}"
+         class="btn {% if range_preset == 'today' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Aujourd'hui
+      </a>
+      <a href="{{ url_for('evolution', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='month') }}"
+         class="btn {% if range_preset == 'month' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Mois
+      </a>
+      <a href="{{ url_for('evolution', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='3m') }}"
+         class="btn {% if range_preset == '3m' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        3 prochains mois
+      </a>
+      <a href="{{ url_for('evolution', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='year') }}"
+         class="btn {% if range_preset == 'year' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Année
+      </a>
+      <button type="button" id="btnCustomDatePreset"
+         class="btn {% if range_preset == 'custom' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Personnalisé
+      </button>
+    </div>
+
+    <form method="get" action="{{ url_for('evolution') }}" id="evolutionRangeForm" class="d-flex flex-wrap align-items-center gap-2">
+      {% if selected_account_id %}
+        <input type="hidden" name="account_id" value="{{ selected_account_id }}">
+      {% endif %}
+      <input type="hidden" name="year" value="{{ selected_year }}">
+      <input type="hidden" name="month" value="{{ selected_month }}">
+      <input type="hidden" name="forecast_months" value="{{ forecast_months }}">
+      <input type="hidden" name="range_preset" value="custom">
+      <div class="input-group input-group-sm" style="width: auto;">
+        <span class="input-group-text">Du</span>
+        <input type="date" name="forecast_start" id="forecastStartInput" class="form-control form-control-sm" value="{{ forecast_start_iso }}" required>
+      </div>
+      <div class="input-group input-group-sm" style="width: auto;">
+        <span class="input-group-text">Au</span>
+        <input type="date" name="forecast_end" id="forecastEndInput" class="form-control form-control-sm" value="{{ forecast_end_iso }}" required>
+      </div>
+      <button type="submit" class="btn btn-sm btn-primary">Afficher</button>
+      {% if custom_range_active %}
+        <a href="{{ url_for('evolution', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months) }}"
+           class="btn btn-sm btn-outline-secondary" title="Revenir à l'horizon sélectionné">
+          <i class="bi bi-x-lg"></i>
+        </a>
+      {% endif %}
+    </form>
+  </div>
+
+  <div id="cashflowChart" style="min-height: 400px;"></div>
+</div>
+
+<!-- Month-by-Month Bar Chart + Table -->
+<div class="row g-3">
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <div id="monthlyEvolutionChart" style="min-height: 340px;"></div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-calendar3 me-2 text-primary"></i>Détail mois par mois</h2>
+        <small class="text-body-secondary">{{ monthly_rows|length }} mois affichés</small>
+      </div>
+      {% if monthly_rows %}
+      <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="sticky-top bg-body">
+            <tr class="small text-body-secondary">
+              <th>Mois</th>
+              <th class="text-end">Revenus</th>
+              <th class="text-end">Dépenses</th>
+              <th class="text-end">Balance</th>
+              <th class="text-end">Solde fin de mois</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in monthly_rows %}
+            <tr class="{% if row.is_current %}table-primary{% endif %}">
+              <td class="small fw-medium text-nowrap">
+                {{ row.label }}
+                {% if row.is_future %}
+                  <span class="badge text-bg-info-subtle text-info ms-1">Prévu</span>
+                {% elif row.is_current %}
+                  <span class="badge text-bg-primary ms-1">En cours</span>
+                {% endif %}
+              </td>
+              <td class="text-end small tabular-nums text-success">+{{ row.income | eur }}</td>
+              <td class="text-end small tabular-nums text-danger">-{{ row.expense | eur }}</td>
+              <td class="text-end small tabular-nums {% if row.net >= 0 %}text-success{% else %}text-danger{% endif %}">
+                {{ row.net | eur(true) }}
+              </td>
+              <td class="text-end fw-semibold tabular-nums {% if row.end_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+                {{ row.end_balance | eur }}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="text-center text-body-secondary py-4">Aucune donnée sur cette période.</div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    renderPyMoneyChart("cashflowChart", {{ cashflow_chart_json | safe }});
+    renderPyMoneyChart("monthlyEvolutionChart", {{ monthly_chart_json | safe }});
+
+    const customBtn = document.getElementById("btnCustomDatePreset");
+    const startInput = document.getElementById("forecastStartInput");
+    const endInput = document.getElementById("forecastEndInput");
+    if (customBtn && startInput) {
+      customBtn.addEventListener("click", () => {
+        document.querySelectorAll("[aria-label='Périodes prédéfinies'] .btn").forEach((b) => {
+          b.classList.remove("btn-primary");
+          b.classList.add("btn-outline-secondary");
+        });
+        customBtn.classList.remove("btn-outline-secondary");
+        customBtn.classList.add("btn-primary");
+        startInput.focus();
+      });
+    }
+
+    const cfEl = document.getElementById("cashflowChart");
+    if (cfEl && startInput && endInput) {
+      cfEl.on("plotly_relayout", (ev) => {
+        if (ev && ev["xaxis.range[0]"] && ev["xaxis.range[1]"]) {
+          const d0 = String(ev["xaxis.range[0]"]).slice(0, 10);
+          const d1 = String(ev["xaxis.range[1]"]).slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(d0)) startInput.value = d0;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(d1)) endInput.value = d1;
+        }
+      });
+    }
+  });
+</script>
+{% endblock %}

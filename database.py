@@ -1,0 +1,322 @@
+"""SQLite database management and data access helpers for WebPyMoney."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import date
+from typing import Any, Iterator
+
+DEFAULT_DB_PATH = os.environ.get(
+    "WEBPYMONEY_DB_PATH",
+    os.environ.get(
+        "PYMONEY_DB_PATH",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "pymoney.db"),
+    ),
+)
+
+DEFAULT_CATEGORIES: list[tuple[str, str, str, str, float, str]] = [
+    # (name, type, color, icon, monthly_budget, keywords)
+    ("Salaire & Revenus", "income", "#198754", "bi-cash-stack", 0.0, "salaire,paie,virement employeur,caf,prime"),
+    ("Remboursements", "income", "#20c997", "bi-arrow-return-left", 0.0, "remboursement,cpam,mutuelle,secu"),
+    ("Autres revenus", "income", "#0dcaf0", "bi-plus-circle", 0.0, "dividende,interet,vente"),
+    ("Logement & Loyer", "expense", "#0d6efd", "bi-house-door", 900.0, "loyer,foncier,syndic,bail,assurance habitation"),
+    ("Alimentation & Courses", "expense", "#fd7e14", "bi-cart4", 450.0, "carrefour,leclerc,auchan,lidl,intermarche,monoprix,super u,boulangerie,franprix,picard,courses"),
+    ("Restaurants & Sorties", "expense", "#e83e8c", "bi-cup-hot", 150.0, "restaurant,ubereats,deliveroo,cafe,bar,cinema,mcdo,burger"),
+    ("Transport & Carburant", "expense", "#6f42c1", "bi-fuel-pump", 180.0, "sncf,ratp,navigo,total,esso,shell,autoroute,peage,uber,parking,essence"),
+    ("Factures & Énergie", "expense", "#ffc107", "bi-lightning-charge", 200.0, "edf,engie,totalenergies,eau,veolia,orange,sfr,free,bouygues,internet"),
+    ("Santé & Pharmacie", "expense", "#dc3545", "bi-heart-pulse", 80.0, "pharmacie,doctolib,medecin,dentiste,hopital,optique"),
+    ("Abonnements & Multimédia", "expense", "#6610f2", "bi-collection-play", 60.0, "netflix,spotify,amazon prime,apple,google,canal,disney,abonnement"),
+    ("Shopping & Équipement", "expense", "#d63384", "bi-bag", 120.0, "amazon,fnac,decathlon,ikea,zara,leroy merlin,darty"),
+    ("Impôts & Taxes", "expense", "#495057", "bi-bank", 0.0, "dgfip,impots,tresor public,taxe"),
+    ("Frais bancaires", "expense", "#adb5bd", "bi-credit-card", 15.0, "cotisation carte,frais bancaire,commission,agios"),
+    ("Épargne & Placements", "expense", "#198754", "bi-piggy-bank", 300.0, "livret,pea,assurance vie,epargne"),
+    ("Virement interne", "transfer", "#6c757d", "bi-arrow-left-right", 0.0, "virement interne,vir interne"),
+    ("Divers", "expense", "#6c757d", "bi-three-dots", 100.0, ""),
+]
+
+
+def get_connection(db_path: str | None = None) -> sqlite3.Connection:
+    """Create a configured SQLite connection with Row factory and foreign keys enabled."""
+    path = db_path or DEFAULT_DB_PATH
+    parent_dir = os.path.dirname(os.path.abspath(path))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    conn = sqlite3.connect(path, detect_types=sqlite3.PARSE_DECLTYPES)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    return conn
+
+
+@contextmanager
+def db_session(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
+    """Context manager yielding a SQLite connection with automatic commit/rollback."""
+    conn = get_connection(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: str | None = None) -> None:
+    """Initialize SQLite schema, indexes, and default seed data if empty."""
+    with db_session(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                bank_name TEXT NOT NULL DEFAULT '',
+                account_number TEXT NOT NULL DEFAULT '',
+                account_type TEXT NOT NULL DEFAULT 'checking'
+                    CHECK (account_type IN ('checking', 'savings', 'credit', 'cash', 'investment')),
+                currency TEXT NOT NULL DEFAULT 'EUR',
+                initial_balance REAL NOT NULL DEFAULT 0.0,
+                color TEXT NOT NULL DEFAULT '#0d6efd',
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                type TEXT NOT NULL DEFAULT 'expense'
+                    CHECK (type IN ('expense', 'income', 'transfer')),
+                color TEXT NOT NULL DEFAULT '#6c757d',
+                icon TEXT NOT NULL DEFAULT 'bi-tag',
+                monthly_budget REAL NOT NULL DEFAULT 0.0,
+                keywords TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS recurring_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL,
+                category_id INTEGER,
+                payee TEXT NOT NULL,
+                memo TEXT NOT NULL DEFAULT '',
+                amount REAL NOT NULL,
+                frequency TEXT NOT NULL DEFAULT 'monthly'
+                    CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'biennial')),
+                day_of_month INTEGER,
+                start_date TEXT NOT NULL,
+                end_date TEXT,
+                next_due_date TEXT NOT NULL,
+                last_generated_date TEXT,
+                auto_create INTEGER NOT NULL DEFAULT 1,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL,
+                category_id INTEGER,
+                recurring_id INTEGER,
+                transfer_group_id TEXT,
+                date TEXT NOT NULL,
+                payee TEXT NOT NULL,
+                memo TEXT NOT NULL DEFAULT '',
+                amount REAL NOT NULL,
+                fitid TEXT,
+                source TEXT NOT NULL DEFAULT 'manual'
+                    CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer')),
+                is_reconciled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
+                FOREIGN KEY (recurring_id) REFERENCES recurring_transactions(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ofx_imports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                encoding_detected TEXT NOT NULL DEFAULT '',
+                imported_count INTEGER NOT NULL DEFAULT 0,
+                skipped_count INTEGER NOT NULL DEFAULT 0,
+                statement_balance REAL,
+                imported_at TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_account_fitid
+                ON transactions(account_id, fitid)
+                WHERE fitid IS NOT NULL AND fitid != '';
+
+            CREATE INDEX IF NOT EXISTS idx_transactions_date
+                ON transactions(date DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_transactions_account_date
+                ON transactions(account_id, date DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_transactions_category
+                ON transactions(category_id);
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_recurring_date
+                ON transactions(recurring_id, date)
+                WHERE recurring_id IS NOT NULL;
+            """
+        )
+
+        # Seed default categories if table is empty
+        cat_count = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
+        if cat_count == 0:
+            conn.executemany(
+                """
+                INSERT INTO categories (name, type, color, icon, monthly_budget, keywords)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                DEFAULT_CATEGORIES,
+            )
+
+        # Seed a default checking account only on a brand-new database
+        acc_count = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        if cat_count == 0 and acc_count == 0:
+            conn.execute(
+                """
+                INSERT INTO accounts (name, bank_name, account_number, account_type, currency, initial_balance, color)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("Compte Courant", "Ma Banque", "", "checking", "EUR", 0.0, "#0d6efd"),
+            )
+
+    # Migrate existing recurring_transactions CHECK constraint to include 'biennial' if needed
+    conn = get_connection(db_path)
+    try:
+        ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_transactions'"
+        ).fetchone()
+        if ddl_row and ddl_row["sql"] and "biennial" not in ddl_row["sql"]:
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.executescript(
+                """
+                BEGIN;
+                CREATE TABLE recurring_transactions_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    category_id INTEGER,
+                    payee TEXT NOT NULL,
+                    memo TEXT NOT NULL DEFAULT '',
+                    amount REAL NOT NULL,
+                    frequency TEXT NOT NULL DEFAULT 'monthly'
+                        CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'biennial')),
+                    day_of_month INTEGER,
+                    start_date TEXT NOT NULL,
+                    end_date TEXT,
+                    next_due_date TEXT NOT NULL,
+                    last_generated_date TEXT,
+                    auto_create INTEGER NOT NULL DEFAULT 1,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
+                );
+                INSERT INTO recurring_transactions_new (
+                    id, account_id, category_id, payee, memo, amount, frequency,
+                    day_of_month, start_date, end_date, next_due_date,
+                    last_generated_date, auto_create, is_active, created_at
+                )
+                SELECT
+                    id, account_id, category_id, payee, memo, amount, frequency,
+                    day_of_month, start_date, end_date, next_due_date,
+                    last_generated_date, auto_create, is_active, created_at
+                FROM recurring_transactions;
+                DROP TABLE recurring_transactions;
+                ALTER TABLE recurring_transactions_new RENAME TO recurring_transactions;
+                COMMIT;
+                """
+            )
+            conn.execute("PRAGMA foreign_keys = ON;")
+    finally:
+        conn.close()
+
+
+def get_accounts_with_balances(
+    conn: sqlite3.Connection,
+    include_archived: bool = False,
+    as_of_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return accounts enriched with current balance (<= today), reconciled balance, and future total."""
+    cutoff = as_of_date or date.today().isoformat()
+    where_clause = "" if include_archived else "WHERE a.is_archived = 0"
+    rows = conn.execute(
+        f"""
+        SELECT
+            a.*,
+            a.initial_balance + COALESCE(SUM(CASE WHEN t.date <= ? THEN t.amount ELSE 0.0 END), 0.0) AS current_balance,
+            a.initial_balance + COALESCE(SUM(CASE WHEN t.is_reconciled = 1 AND t.date <= ? THEN t.amount ELSE 0.0 END), 0.0) AS reconciled_balance,
+            COALESCE(SUM(CASE WHEN t.date > ? THEN t.amount ELSE 0.0 END), 0.0) AS future_amount,
+            a.initial_balance + COALESCE(SUM(t.amount), 0.0) AS projected_balance,
+            COUNT(t.id) AS transaction_count,
+            MAX(t.date) AS last_transaction_date
+        FROM accounts a
+        LEFT JOIN transactions t ON t.account_id = a.id
+        {where_clause}
+        GROUP BY a.id
+        ORDER BY a.is_archived ASC, a.id ASC
+        """,
+        (cutoff, cutoff, cutoff),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_categories(conn: sqlite3.Connection, cat_type: str | None = None) -> list[dict[str, Any]]:
+    """Return categories optionally filtered by type ('expense', 'income', 'transfer')."""
+    if cat_type:
+        rows = conn.execute(
+            "SELECT * FROM categories WHERE type = ? ORDER BY name ASC",
+            (cat_type,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM categories ORDER BY type ASC, name ASC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def match_category_by_text(
+    conn: sqlite3.Connection,
+    payee: str,
+    memo: str,
+    amount: float,
+) -> int | None:
+    """Find best matching category ID based on keyword rules and transaction sign."""
+    text = f"{payee} {memo}".lower()
+    expected_type = "income" if amount >= 0 else "expense"
+
+    categories = conn.execute(
+        "SELECT id, type, keywords FROM categories WHERE keywords != ''"
+    ).fetchall()
+
+    # First pass: match category with matching type (income vs expense)
+    for cat in categories:
+        if cat["type"] != expected_type:
+            continue
+        keywords = [kw.strip().lower() for kw in cat["keywords"].split(",") if kw.strip()]
+        if any(kw in text for kw in keywords):
+            return int(cat["id"])
+
+    # Second pass: match transfer keywords regardless of sign
+    for cat in categories:
+        if cat["type"] != "transfer":
+            continue
+        keywords = [kw.strip().lower() for kw in cat["keywords"].split(",") if kw.strip()]
+        if any(kw in text for kw in keywords):
+            return int(cat["id"])
+
+    # Fallback to 'Divers' or 'Autres revenus'
+    fallback_name = "Autres revenus" if amount >= 0 else "Divers"
+    fallback = conn.execute(
+        "SELECT id FROM categories WHERE name = ?",
+        (fallback_name,),
+    ).fetchone()
+    return int(fallback["id"]) if fallback else None

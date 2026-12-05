@@ -1,0 +1,428 @@
+{% extends "base.html" %}
+{% block title %}Mensualités{% endblock %}
+{% block page_heading %}Mensualités &amp; Échéancier{% endblock %}
+
+{% block content %}
+<!-- KPI Cards -->
+<div class="row g-3 mb-4">
+  <div class="col-md-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Revenus récurrents (moy. / mois)</div>
+      <div class="fs-4 fw-bold text-success tabular-nums mt-1">+{{ monthly_income_est | eur }}</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Charges récurrentes (moy. / mois)</div>
+      <div class="fs-4 fw-bold text-danger tabular-nums mt-1">-{{ monthly_expense_est | eur }}</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3 h-100">
+      <div class="small text-body-secondary">Capacité mensuelle récurrente nette</div>
+      <div class="fs-4 fw-bold tabular-nums mt-1 {% if monthly_net_est >= 0 %}text-success{% else %}text-danger{% endif %}">
+        {{ monthly_net_est | eur(true) }}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Actions + Projection Chart -->
+<div class="card p-3 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bar-chart-line me-2 text-primary"></i>Impact prévisionnel à 6 mois</h2>
+    <div class="d-flex flex-wrap gap-2">
+      <a href="{{ url_for('download_recurring_template') }}" class="btn btn-outline-secondary btn-sm" title="Télécharger un fichier CSV type à remplir">
+        <i class="bi bi-file-earmark-spreadsheet me-1"></i>Fichier type
+      </a>
+      <a href="{{ url_for('export_recurring') }}" class="btn btn-outline-secondary btn-sm" title="Exporter toutes vos mensualités en CSV">
+        <i class="bi bi-download me-1"></i>Exporter CSV
+      </a>
+      <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRecurring">
+        <i class="bi bi-upload me-1"></i>Importer CSV
+      </button>
+      <form method="post" action="{{ url_for('process_all_due_recurring') }}" class="d-inline">
+        <button type="submit" class="btn btn-outline-success btn-sm">
+          <i class="bi bi-check2-all me-1"></i>Comptabiliser les échéances dues
+        </button>
+      </form>
+      <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalNewRecurring">
+        <i class="bi bi-plus-lg me-1"></i>Nouvelle mensualité
+      </button>
+    </div>
+  </div>
+  <div id="recurringChart" style="min-height: 320px;"></div>
+</div>
+
+<!-- Recurring Rules Table -->
+<div class="card p-3 mb-4">
+  <h2 class="h6 fw-semibold mb-3"><i class="bi bi-arrow-repeat me-2 text-primary"></i>Règles de mensualités configurées</h2>
+  {% if rules %}
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead>
+        <tr class="small text-body-secondary">
+          <th>Statut</th>
+          <th>Libellé</th>
+          <th>Compte</th>
+          <th>Catégorie</th>
+          <th>Fréquence</th>
+          <th>Prochaine échéance</th>
+          <th class="text-end">Montant</th>
+          <th class="text-end">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for rule in rules %}
+        <tr class="{% if not rule.is_active %}opacity-50{% endif %}">
+          <td>
+            {% if rule.is_active %}
+              <span class="badge text-bg-success">Actif</span>
+            {% else %}
+              <span class="badge text-bg-secondary">En pause</span>
+            {% endif %}
+            {% if rule.auto_create %}
+              <span class="badge text-bg-light border text-body" title="Création automatique à l'échéance">Auto</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="fw-medium">{{ rule.payee }}</div>
+            {% if rule.memo %}<small class="text-body-secondary">{{ rule.memo }}</small>{% endif %}
+          </td>
+          <td class="small">{{ rule.account_name }}</td>
+          <td>
+            <span class="badge rounded-pill" style="background-color: {{ rule.category_color }}22; color: {{ rule.category_color }};">
+              <i class="bi {{ rule.category_icon }} me-1"></i>{{ rule.category_name }}
+            </span>
+          </td>
+          <td class="small">{{ frequency_labels.get(rule.frequency, rule.frequency) }}</td>
+          <td class="small tabular-nums">
+            <span class="{% if rule.is_active and rule.next_due_date <= today_iso %}text-warning fw-bold{% endif %}">
+              {{ rule.next_due_date | date_fr }}
+            </span>
+          </td>
+          <td class="text-end fw-semibold tabular-nums {% if rule.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ rule.amount | eur(true) }}
+          </td>
+          <td class="text-end text-nowrap">
+            <form method="post" action="{{ url_for('trigger_recurring', rec_id=rule.id) }}" class="d-inline" title="Comptabiliser la prochaine échéance maintenant">
+              <button type="submit" class="btn btn-sm btn-outline-success" {% if not rule.is_active %}disabled{% endif %}>
+                <i class="bi bi-play-fill"></i>
+              </button>
+            </form>
+            <form method="post" action="{{ url_for('toggle_recurring', rec_id=rule.id) }}" class="d-inline" title="{% if rule.is_active %}Mettre en pause{% else %}Réactiver{% endif %}">
+              <button type="submit" class="btn btn-sm btn-outline-secondary">
+                <i class="bi {% if rule.is_active %}bi-pause-fill{% else %}bi-arrow-clockwise{% endif %}"></i>
+              </button>
+            </form>
+            <button type="button" class="btn btn-sm btn-outline-secondary edit-rec-btn"
+              data-bs-toggle="modal" data-bs-target="#modalEditRecurring"
+              data-id="{{ rule.id }}"
+              data-account="{{ rule.account_id }}"
+              data-category="{{ rule.category_id or '' }}"
+              data-payee="{{ rule.payee }}"
+              data-memo="{{ rule.memo }}"
+              data-sign="{% if rule.amount >= 0 %}income{% else %}expense{% endif %}"
+              data-amount="{{ '%.2f'|format(rule.amount|abs) }}"
+              data-frequency="{{ rule.frequency }}"
+              data-nextdue="{{ rule.next_due_date }}"
+              data-enddate="{{ rule.end_date or '' }}"
+              data-auto="{{ rule.auto_create }}"
+              title="Modifier">
+              <i class="bi bi-pencil"></i>
+            </button>
+            <form method="post" action="{{ url_for('delete_recurring', rec_id=rule.id) }}" class="d-inline" onsubmit="return confirm('Supprimer cette mensualité ?');">
+              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer">
+                <i class="bi bi-trash"></i>
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="text-center text-body-secondary py-4">
+    <i class="bi bi-calendar-plus fs-2 d-block mb-2"></i>
+    Aucune mensualité configurée. Ajoutez votre salaire, loyer ou vos abonnements pour automatiser votre suivi.
+  </div>
+  {% endif %}
+</div>
+
+<!-- Upcoming Projected Occurrences -->
+<div class="card p-3">
+  <h2 class="h6 fw-semibold mb-3"><i class="bi bi-calendar3 me-2 text-info"></i>Échéancier prévisionnel (prochaines occurrences)</h2>
+  {% if upcoming %}
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead>
+        <tr class="small text-body-secondary">
+          <th>Date prévue</th>
+          <th>Libellé</th>
+          <th>Compte</th>
+          <th>Catégorie</th>
+          <th>Fréquence</th>
+          <th class="text-end">Montant</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for occ in upcoming %}
+        <tr>
+          <td class="small tabular-nums">{{ occ.date | date_fr }}</td>
+          <td class="fw-medium">{{ occ.payee }}</td>
+          <td class="small">{{ occ.account_name }}</td>
+          <td>
+            <span class="badge rounded-pill" style="background-color: {{ occ.category_color }}22; color: {{ occ.category_color }};">
+              {{ occ.category_name }}
+            </span>
+          </td>
+          <td class="small text-body-secondary">{{ occ.frequency_label }}</td>
+          <td class="text-end fw-semibold tabular-nums {% if occ.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ occ.amount | eur(true) }}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-body-secondary small mb-0">Aucune échéance à venir dans les 6 prochains mois.</p>
+  {% endif %}
+</div>
+
+<!-- Modal: New Recurring -->
+<div class="modal fade" id="modalNewRecurring" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('create_recurring') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-repeat me-2"></i>Nouvelle mensualité</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label">Type *</label>
+          <select name="tx_sign" class="form-select">
+            <option value="expense" selected>Dépense récurrente (-)</option>
+            <option value="income">Revenu récurrent (+)</option>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Montant (€) *</label>
+          <input type="text" name="amount" class="form-control" placeholder="850,00" required>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Libellé / Tiers *</label>
+          <input type="text" name="payee" class="form-control" placeholder="Ex. Loyer, Salaire, Netflix..." required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Compte *</label>
+          <select name="account_id" class="form-select" required>
+            {% for acc in accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Catégorie</label>
+          <select name="category_id" class="form-select">
+            <option value="">-- Non catégorisé --</option>
+            {% for cat in categories %}
+              <option value="{{ cat.id }}">{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Fréquence *</label>
+          <select name="frequency" class="form-select">
+            {% for key, label in frequency_labels.items() %}
+              <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Première échéance *</label>
+          <input type="date" name="start_date" class="form-control" value="{{ today_iso }}" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Date de fin</label>
+          <input type="date" name="end_date" class="form-control">
+        </div>
+        <div class="col-12">
+          <label class="form-label">Notes / Mémo</label>
+          <input type="text" name="memo" class="form-control" placeholder="Optionnel">
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="auto_create" id="newRecAuto" checked>
+            <label class="form-check-label" for="newRecAuto">Comptabiliser automatiquement à chaque date d'échéance</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Créer la mensualité</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Edit Recurring -->
+<div class="modal fade" id="modalEditRecurring" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="editRecForm" method="post">
+      <div class="modal-header">
+        <h5 class="modal-title">Modifier la mensualité</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label">Type *</label>
+          <select name="tx_sign" id="editRecSign" class="form-select">
+            <option value="expense">Dépense (-)</option>
+            <option value="income">Revenu (+)</option>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Montant (€) *</label>
+          <input type="text" name="amount" id="editRecAmount" class="form-control" required>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Libellé *</label>
+          <input type="text" name="payee" id="editRecPayee" class="form-control" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Compte *</label>
+          <select name="account_id" id="editRecAccount" class="form-select" required>
+            {% for acc in accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Catégorie</label>
+          <select name="category_id" id="editRecCategory" class="form-select">
+            <option value="">-- Non catégorisé --</option>
+            {% for cat in categories %}
+              <option value="{{ cat.id }}">{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Fréquence *</label>
+          <select name="frequency" id="editRecFreq" class="form-select">
+            {% for key, label in frequency_labels.items() %}
+              <option value="{{ key }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Prochaine échéance *</label>
+          <input type="date" name="next_due_date" id="editRecNextDue" class="form-control" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Date de fin</label>
+          <input type="date" name="end_date" id="editRecEndDate" class="form-control">
+        </div>
+        <div class="col-12">
+          <label class="form-label">Mémo</label>
+          <input type="text" name="memo" id="editRecMemo" class="form-control">
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="auto_create" id="editRecAuto">
+            <label class="form-check-label" for="editRecAuto">Comptabilisation automatique</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Import Recurring CSV -->
+<div class="modal fade" id="modalImportRecurring" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('import_recurring_route') }}" enctype="multipart/form-data">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-upload me-2 text-primary"></i>Importer des mensualités (CSV)</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-12">
+          <div class="alert alert-info small mb-0">
+            <i class="bi bi-info-circle me-1"></i>
+            Importez autant de mensualités que souhaité depuis Excel / LibreOffice (séparateur <code>;</code> ou <code>,</code>, UTF-8 ou Windows-1252).
+            <div class="mt-2">
+              <a href="{{ url_for('download_recurring_template') }}" class="alert-link">
+                <i class="bi bi-file-earmark-spreadsheet me-1"></i>Télécharger le fichier type (modele_mensualites.csv)
+              </a>
+            </div>
+          </div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Compte par défaut (si la colonne <code>compte</code> est vide ou inconnue)</label>
+          <select name="default_account_id" class="form-select">
+            {% for acc in accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Fichier CSV *</label>
+          <input type="file" name="csv_file" class="form-control" accept=".csv,.CSV,.txt" required>
+          <div class="form-text small">
+            Colonnes : <code>compte;type;libelle;montant;frequence;categorie;date_debut;date_fin;prochaine_echeance;auto;actif;memo</code>
+          </div>
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="create_categories" id="impRecCreateCats" checked>
+            <label class="form-check-label small" for="impRecCreateCats">Créer automatiquement les catégories manquantes</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="skip_duplicates" id="impRecSkipDup" checked>
+            <label class="form-check-label small" for="impRecSkipDup">Ignorer les mensualités déjà existantes (même compte, libellé, montant et fréquence)</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="materialize_due" id="impRecMatDue">
+            <label class="form-check-label small" for="impRecMatDue">Comptabiliser immédiatement les échéances déjà échues jusqu'à aujourd'hui</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Importer les mensualités</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    renderPyMoneyChart("recurringChart", {{ recurring_chart_json | safe }});
+
+    document.querySelectorAll(".edit-rec-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset;
+        document.getElementById("editRecForm").action = `/recurring/${d.id}/update`;
+        document.getElementById("editRecSign").value = d.sign;
+        document.getElementById("editRecAmount").value = d.amount;
+        document.getElementById("editRecPayee").value = d.payee;
+        document.getElementById("editRecAccount").value = d.account;
+        document.getElementById("editRecCategory").value = d.category || "";
+        document.getElementById("editRecFreq").value = d.frequency;
+        document.getElementById("editRecNextDue").value = d.nextdue;
+        document.getElementById("editRecEndDate").value = d.enddate || "";
+        document.getElementById("editRecMemo").value = d.memo || "";
+        document.getElementById("editRecAuto").checked = d.auto === "1";
+      });
+    });
+  });
+</script>
+{% endblock %}

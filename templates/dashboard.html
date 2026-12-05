@@ -1,0 +1,445 @@
+{% extends "base.html" %}
+{% block title %}Tableau de bord{% endblock %}
+{% block page_heading %}Tableau de bord financier{% endblock %}
+
+{% block content %}
+<!-- Filters bar -->
+<form method="get" action="{{ url_for('dashboard') }}" class="card p-3 mb-4">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-3">
+      <label class="form-label small text-body-secondary mb-1">Compte affiché</label>
+      <select name="account_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        <option value="">Tous les comptes actifs ({{ active_accounts|length }})</option>
+        {% for acc in active_accounts %}
+          <option value="{{ acc.id }}" {% if selected_account_id == acc.id %}selected{% endif %}>
+            {{ acc.name }} ({{ acc.current_balance | eur }})
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Mois</label>
+      <select name="month" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for m in range(1, 13) %}
+          <option value="{{ m }}" {% if selected_month == m %}selected{% endif %}>{{ french_months[m] }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Année (bilan)</label>
+      <select name="year" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for y in available_years %}
+          <option value="{{ y }}" {% if selected_year == y %}selected{% endif %}>{{ y }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-8 col-md-3">
+      <label class="form-label small text-body-secondary mb-1">Projection du solde</label>
+      <select name="forecast_months" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for opt in forecast_options %}
+          <option value="{{ opt.months }}" {% if forecast_months == opt.months %}selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-4 col-md-2 text-md-end">
+      <a href="{{ url_for('dashboard') }}" class="btn btn-sm btn-outline-secondary w-100">
+        <i class="bi bi-calendar-check me-1"></i>Aujourd'hui
+      </a>
+    </div>
+  </div>
+</form>
+
+<!-- KPI Cards -->
+<div class="row g-3 mb-4">
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-start">
+        <div>
+          <div class="small text-body-secondary">Solde actuel</div>
+          <div class="fs-4 fw-bold tabular-nums mt-1 {% if selected_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+            {{ selected_balance | eur }}
+          </div>
+          <div class="small text-body-secondary mt-1">
+            {% if selected_account_id %}Compte filtré{% else %}{{ active_accounts|length }} compte(s) actif(s){% endif %}
+          </div>
+        </div>
+        <span class="kpi-icon bg-primary-subtle text-primary"><i class="bi bi-wallet2"></i></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-start">
+        <div>
+          <div class="small text-body-secondary">Revenus ({{ month_label }})</div>
+          <div class="fs-4 fw-bold tabular-nums text-success mt-1">+{{ month_income | eur }}</div>
+          <div class="small text-body-secondary mt-1">Année {{ selected_year }} : {{ year_income | eur }}</div>
+        </div>
+        <span class="kpi-icon bg-success-subtle text-success"><i class="bi bi-graph-up-arrow"></i></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-start">
+        <div>
+          <div class="small text-body-secondary">Dépenses ({{ month_label }})</div>
+          <div class="fs-4 fw-bold tabular-nums text-danger mt-1">-{{ month_expense | eur }}</div>
+          <div class="small text-body-secondary mt-1">Année {{ selected_year }} : {{ year_expense | eur }}</div>
+        </div>
+        <span class="kpi-icon bg-danger-subtle text-danger"><i class="bi bi-graph-down-arrow"></i></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-sm-6 col-xl-3">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-start">
+        <div>
+          <div class="small text-body-secondary">Balance nette ({{ month_label }})</div>
+          <div class="fs-4 fw-bold tabular-nums mt-1 {% if month_net >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ month_net | eur(true) }}
+          </div>
+          <div class="small text-body-secondary mt-1">Année {{ selected_year }} : {{ year_net | eur(true) }}</div>
+        </div>
+        <span class="kpi-icon bg-info-subtle text-info"><i class="bi bi-piggy-bank"></i></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Accounts Carousel / Grid -->
+<div class="card p-3 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bank me-2 text-primary"></i>Comptes bancaires</h2>
+    <div class="d-flex flex-wrap gap-2">
+      <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+        <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (.qif)
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
+        <i class="bi bi-plus-lg me-1"></i>Ajouter un compte
+      </button>
+    </div>
+  </div>
+  <div class="row g-3">
+    {% for acc in accounts %}
+    <div class="col-md-6 col-xl-4">
+      <div class="border rounded-3 p-3 h-100 {% if acc.is_archived %}opacity-50{% endif %} {% if selected_account_id == acc.id %}border-primary border-2{% endif %}">
+        <div class="d-flex justify-content-between align-items-start mb-2">
+          <div class="d-flex align-items-center gap-2">
+            <span class="account-dot" style="background-color: {{ acc.color }};"></span>
+            <div>
+              <div class="fw-semibold">{{ acc.name }} {% if acc.is_archived %}<span class="badge text-bg-secondary">Archivé</span>{% endif %}</div>
+              <small class="text-body-secondary">
+                {{ acc.bank_name or account_type_labels.get(acc.account_type, acc.account_type) }}
+                {% if acc.account_number %}· ••{{ acc.account_number[-4:] }}{% endif %}
+              </small>
+            </div>
+          </div>
+          <div class="dropdown">
+            <button class="btn btn-sm btn-link text-body-secondary p-0" data-bs-toggle="dropdown" aria-label="Options du compte">
+              <i class="bi bi-three-dots-vertical"></i>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <li>
+                <a class="dropdown-item" href="{{ url_for('transactions', account_id=acc.id) }}">
+                  <i class="bi bi-list-ul me-2"></i>Voir les opérations
+                </a>
+              </li>
+              <li>
+                <button type="button" class="dropdown-item edit-account-btn"
+                  data-bs-toggle="modal" data-bs-target="#modalEditAccount"
+                  data-id="{{ acc.id }}"
+                  data-name="{{ acc.name }}"
+                  data-bank="{{ acc.bank_name }}"
+                  data-number="{{ acc.account_number }}"
+                  data-type="{{ acc.account_type }}"
+                  data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
+                  data-color="{{ acc.color }}">
+                  <i class="bi bi-pencil me-2"></i>Renommer / Modifier
+                </button>
+              </li>
+              <li>
+                <form method="post" action="{{ url_for('toggle_archive_account', account_id=acc.id) }}">
+                  <button type="submit" class="dropdown-item">
+                    <i class="bi bi-archive me-2"></i>{% if acc.is_archived %}Réactiver{% else %}Archiver{% endif %}
+                  </button>
+                </form>
+              </li>
+              <li><hr class="dropdown-divider"></li>
+              <li>
+                <form method="post" action="{{ url_for('delete_account', account_id=acc.id) }}" onsubmit="return confirm('Supprimer ce compte et toutes ses opérations ?');">
+                  <button type="submit" class="dropdown-item text-danger">
+                    <i class="bi bi-trash me-2"></i>Supprimer
+                  </button>
+                </form>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="d-flex justify-content-between align-items-end mt-3">
+          <div>
+            <div class="fs-5 fw-bold tabular-nums {% if acc.current_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+              {{ acc.current_balance | eur }}
+            </div>
+            <small class="text-body-secondary tabular-nums d-block">Pointé : {{ acc.reconciled_balance | eur }}</small>
+            {% if acc.future_amount %}
+              <small class="text-info tabular-nums d-block">À venir : {{ acc.future_amount | eur(true) }}</small>
+            {% endif %}
+          </div>
+          <div class="d-flex align-items-center gap-1">
+            <a href="{{ url_for('dashboard', account_id=acc.id, year=selected_year, month=selected_month) }}" class="btn btn-sm btn-outline-secondary">
+              Filtrer
+            </a>
+            <button type="button" class="btn btn-sm btn-outline-primary edit-account-btn"
+              data-bs-toggle="modal" data-bs-target="#modalEditAccount"
+              data-id="{{ acc.id }}"
+              data-name="{{ acc.name }}"
+              data-bank="{{ acc.bank_name }}"
+              data-number="{{ acc.account_number }}"
+              data-type="{{ acc.account_type }}"
+              data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
+              data-color="{{ acc.color }}"
+              title="Renommer / Modifier ce compte">
+              <i class="bi bi-pencil"></i>
+            </button>
+            <form method="post" action="{{ url_for('delete_account', account_id=acc.id) }}" class="d-inline" onsubmit="return confirm('Supprimer définitivement le compte « {{ acc.name }} » et toutes ses opérations ?');">
+              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer ce compte">
+                <i class="bi bi-trash"></i>
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+    {% else %}
+    <div class="col-12">
+      <div class="text-center text-body-secondary py-4 border rounded-3">
+        <i class="bi bi-bank fs-2 d-block mb-2"></i>
+        <p class="mb-3">Aucun compte bancaire configuré.</p>
+        <div class="d-flex justify-content-center gap-2 flex-wrap">
+          <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+            <i class="bi bi-box-arrow-in-down me-1"></i>Importer un compte Money (.qif)
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
+            <i class="bi bi-plus-lg me-1"></i>Créer un compte
+          </button>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<!-- Main Charts Row -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-8">
+    <div class="card p-3 h-100">
+      <div id="annualChart" style="min-height: 350px;"></div>
+    </div>
+  </div>
+  <div class="col-lg-4">
+    <div class="card p-3 h-100">
+      <div id="categoryChart" style="min-height: 350px;"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Cashflow Forecast Chart -->
+<div class="card p-3 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2 border-bottom">
+    <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Périodes prédéfinies">
+      <a href="{{ url_for('dashboard', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='today') }}"
+         class="btn {% if range_preset == 'today' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Aujourd'hui
+      </a>
+      <a href="{{ url_for('dashboard', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='month') }}"
+         class="btn {% if range_preset == 'month' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Mois
+      </a>
+      <a href="{{ url_for('dashboard', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='3m') }}"
+         class="btn {% if range_preset == '3m' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        3 prochains mois
+      </a>
+      <a href="{{ url_for('dashboard', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months, range_preset='year') }}"
+         class="btn {% if range_preset == 'year' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Année
+      </a>
+      <button type="button" id="btnCustomDatePreset"
+         class="btn {% if range_preset == 'custom' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        Personnalisé
+      </button>
+    </div>
+
+    <form method="get" action="{{ url_for('dashboard') }}" id="cashflowRangeForm" class="d-flex flex-wrap align-items-center gap-2">
+      {% if selected_account_id %}
+        <input type="hidden" name="account_id" value="{{ selected_account_id }}">
+      {% endif %}
+      <input type="hidden" name="year" value="{{ selected_year }}">
+      <input type="hidden" name="month" value="{{ selected_month }}">
+      <input type="hidden" name="forecast_months" value="{{ forecast_months }}">
+      <input type="hidden" name="range_preset" value="custom">
+      <div class="input-group input-group-sm" style="width: auto;">
+        <span class="input-group-text">Du</span>
+        <input type="date" name="forecast_start" id="forecastStartInput" class="form-control form-control-sm" value="{{ forecast_start_iso }}" required>
+      </div>
+      <div class="input-group input-group-sm" style="width: auto;">
+        <span class="input-group-text">Au</span>
+        <input type="date" name="forecast_end" id="forecastEndInput" class="form-control form-control-sm" value="{{ forecast_end_iso }}" required>
+      </div>
+      <button type="submit" class="btn btn-sm btn-primary">Afficher</button>
+      {% if custom_range_active %}
+        <a href="{{ url_for('dashboard', account_id=selected_account_id, year=selected_year, month=selected_month, forecast_months=forecast_months) }}"
+           class="btn btn-sm btn-outline-secondary" title="Revenir à l'horizon sélectionné">
+          <i class="bi bi-x-lg"></i>
+        </a>
+      {% endif %}
+    </form>
+  </div>
+
+  <div class="d-flex flex-wrap align-items-center gap-3 small mb-2">
+    <div>
+      <span class="text-body-secondary">Solde au {{ forecast_start_iso | date_fr }} :</span>
+      <strong class="tabular-nums">{{ forecast_start_balance | eur }}</strong>
+    </div>
+    <div>
+      <span class="text-body-secondary">Solde au {{ forecast_end_iso | date_fr }} :</span>
+      <span class="badge fs-6 tabular-nums {% if projected_end_balance >= 0 %}text-bg-success{% else %}text-bg-danger{% endif %}">
+        {{ projected_end_balance | eur }}
+      </span>
+    </div>
+    <div>
+      <span class="text-body-secondary">Variation :</span>
+      <strong class="tabular-nums {% if forecast_delta >= 0 %}text-success{% else %}text-danger{% endif %}">
+        {{ forecast_delta | eur(true) }}
+      </strong>
+    </div>
+  </div>
+  <div id="cashflowChart" style="min-height: 340px;"></div>
+</div>
+
+<!-- Recent Transactions & Upcoming Recurring -->
+<div class="row g-3">
+  <div class="col-lg-7">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-clock-history me-2 text-primary"></i>Dernières opérations</h2>
+        <a href="{{ url_for('transactions', account_id=selected_account_id) }}" class="btn btn-sm btn-outline-secondary">Tout voir</a>
+      </div>
+      {% if recent_transactions %}
+      <div class="table-responsive">
+        <table class="table table-hover table-sm align-middle mb-0">
+          <thead>
+            <tr class="text-body-secondary small">
+              <th>Date</th>
+              <th>Libellé</th>
+              <th>Catégorie</th>
+              <th class="text-end">Montant</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for tx in recent_transactions %}
+            <tr>
+              <td class="small text-body-secondary tabular-nums">{{ tx.date | date_fr }}</td>
+              <td>
+                <div class="fw-medium">{{ tx.payee }}</div>
+                <small class="text-body-secondary">{{ tx.account_name }}</small>
+              </td>
+              <td>
+                <span class="badge rounded-pill" style="background-color: {{ tx.category_color }}22; color: {{ tx.category_color }};">
+                  <i class="bi {{ tx.category_icon }} me-1"></i>{{ tx.category_name }}
+                </span>
+              </td>
+              <td class="text-end fw-semibold tabular-nums {% if tx.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
+                {{ tx.amount | eur(true) }}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="text-center text-body-secondary py-4">
+        <i class="bi bi-inbox fs-2 d-block mb-2"></i>
+        Aucune opération enregistrée pour le moment.
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="col-lg-5">
+    <div class="card p-3 h-100">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-calendar-event me-2 text-info"></i>Échéances à venir (30 j)</h2>
+          <small class="text-body-secondary">Impact net : <span class="fw-semibold tabular-nums {% if upcoming_net >= 0 %}text-success{% else %}text-danger{% endif %}">{{ upcoming_net | eur(true) }}</span></small>
+        </div>
+        <a href="{{ url_for('recurring') }}" class="btn btn-sm btn-outline-secondary">Gérer</a>
+      </div>
+      {% if upcoming_occurrences %}
+      <div class="list-group list-group-flush">
+        {% for occ in upcoming_occurrences %}
+        <div class="list-group-item bg-transparent px-0 d-flex justify-content-between align-items-center">
+          <div>
+            <div class="fw-medium">{{ occ.payee }}</div>
+            <small class="text-body-secondary">
+              {{ occ.date | date_fr }} · {{ occ.account_name }} · {{ occ.frequency_label }}
+            </small>
+          </div>
+          <span class="fw-semibold tabular-nums {% if occ.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ occ.amount | eur(true) }}
+          </span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="text-center text-body-secondary py-4">
+        <i class="bi bi-calendar2-check fs-2 d-block mb-2"></i>
+        Aucune mensualité prévue dans les 30 prochains jours.
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    renderPyMoneyChart("annualChart", {{ annual_chart_json | safe }});
+    renderPyMoneyChart("categoryChart", {{ category_chart_json | safe }});
+    renderPyMoneyChart("cashflowChart", {{ cashflow_chart_json | safe }});
+
+    const customBtn = document.getElementById("btnCustomDatePreset");
+    const startInput = document.getElementById("forecastStartInput");
+    const endInput = document.getElementById("forecastEndInput");
+    if (customBtn && startInput) {
+      customBtn.addEventListener("click", () => {
+        document.querySelectorAll("[aria-label='Périodes prédéfinies'] .btn").forEach((b) => {
+          b.classList.remove("btn-primary");
+          b.classList.add("btn-outline-secondary");
+        });
+        customBtn.classList.remove("btn-outline-secondary");
+        customBtn.classList.add("btn-primary");
+        startInput.focus();
+      });
+    }
+
+    const cfEl = document.getElementById("cashflowChart");
+    if (cfEl && startInput && endInput) {
+      cfEl.on("plotly_relayout", (ev) => {
+        if (ev && ev["xaxis.range[0]"] && ev["xaxis.range[1]"]) {
+          const d0 = String(ev["xaxis.range[0]"]).slice(0, 10);
+          const d1 = String(ev["xaxis.range[1]"]).slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(d0)) startInput.value = d0;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(d1)) endInput.value = d1;
+        }
+      });
+    }
+  });
+</script>
+{% endblock %}
