@@ -6,7 +6,6 @@ import hashlib
 import io
 import re
 import sqlite3
-import unicodedata
 import warnings
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -16,15 +15,7 @@ import chardet
 from bs4 import XMLParsedAsHTMLWarning
 from ofxparse import OfxParser
 
-from database import match_category_by_text
-from services.scheduler import advance_due_date, parse_iso_date
-
-_STOPWORDS = {
-    "PREL", "PRLV", "PRELEVEMENT", "PRELEVMNT", "VIREMENT", "VIR", "INST",
-    "WEB", "CHEQUE", "CARTE", "PAIEMENT", "REGLEMENT", "FRANCE", "NORD",
-    "CREDIT", "AGRICOLE", "MONSIEUR", "MADAME", "AUTO", "ESTIMATION",
-    "PAR", "AVEC", "POUR", "LES", "DES", "UNE", "LIMITED", "EMIS",
-}
+from services.reconciliation import process_imported_bank_transaction
 
 _ENTITY_RE = re.compile(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)")
 _XML_ENCODING_RE = re.compile(
@@ -191,49 +182,6 @@ def _build_fitid(tx: Any, tx_date_str: str, amount: float, payee: str, memo: str
     return "gen-" + hashlib.sha256(payload).hexdigest()[:24]
 
 
-def _extract_tokens(text: str) -> set[str]:
-    """Extract normalized alphanumeric tokens (>= 3 chars) excluding generic banking words."""
-    normalized = unicodedata.normalize("NFD", (text or "").upper())
-    ascii_text = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
-    tokens = re.findall(r"[A-Z0-9]{3,}", ascii_text)
-    return {t for t in tokens if t not in _STOPWORDS and not t.isdigit()}
-
-
-def _score_candidate(
-    ofx_dt: date,
-    ofx_amt: float,
-    ofx_tokens: set[str],
-    cand_dt: date,
-    cand_amt: float,
-    cand_tokens: set[str],
-    day_diff: int,
-    bonus: int = 0,
-) -> int | None:
-    """Score similarity between an OFX entry and a candidate transaction/rule; None if incompatible."""
-    if (ofx_amt >= 0) != (cand_amt >= 0):
-        return None
-
-    amt_diff = abs(ofx_amt - cand_amt)
-    exact_amt = amt_diff <= 0.01
-    close_amt = amt_diff <= max(15.0, abs(cand_amt) * 0.25)
-    overlap = len(ofx_tokens & cand_tokens)
-
-    if not exact_amt and not (close_amt and overlap >= 1):
-        return None
-
-    score = bonus - day_diff
-    if exact_amt:
-        score += 20
-    elif close_amt:
-        score += 5
-    score += overlap * 12
-
-    # Require either exact amount or meaningful text overlap
-    if score < 12:
-        return None
-    return score
-
-
 def import_ofx_file(
     conn: sqlite3.Connection,
     raw_bytes: bytes,
@@ -281,7 +229,6 @@ def import_ofx_file(
 
         for tx in getattr(statement, "transactions", []) or []:
             tx_date_str = _normalize_tx_date(getattr(tx, "date", None))
-            tx_dt = parse_iso_date(tx_date_str)
             try:
                 amount = round(float(tx.amount), 2)
             except (TypeError, ValueError):
@@ -293,153 +240,27 @@ def import_ofx_file(
             memo = "" if raw_memo == payee else raw_memo
             fitid = _build_fitid(tx, tx_date_str, amount, payee, memo)
 
-            # Fast FITID deduplication check before smart matching
-            already_exists = conn.execute(
-                "SELECT id FROM transactions WHERE account_id = ? AND fitid = ?",
-                (account_id, fitid),
-            ).fetchone()
-            if already_exists:
-                skipped_count += 1
-                continue
-
-            category_id = match_category_by_text(conn, payee, memo, amount)
-            ofx_tokens = _extract_tokens(f"{payee} {memo}")
-
-            if smart_reconcile:
-                # 1) Try matching an existing unreconciled recurring/manual transaction within +-10 days
-                existing_cands = conn.execute(
-                    """
-                    SELECT id, date, payee, memo, amount, category_id, source
-                    FROM transactions
-                    WHERE account_id = ?
-                      AND is_reconciled = 0
-                      AND (fitid IS NULL OR fitid = '')
-                      AND source IN ('recurring', 'manual')
-                    """,
-                    (account_id,),
-                ).fetchall()
-
-                best_tx = None
-                best_tx_score = -1
-                for cand in existing_cands:
-                    cand_dt = parse_iso_date(cand["date"])
-                    day_diff = abs((tx_dt - cand_dt).days)
-                    if day_diff > 10:
-                        continue
-                    cand_tokens = _extract_tokens(f"{cand['payee']} {cand['memo']}")
-                    score = _score_candidate(
-                        tx_dt,
-                        amount,
-                        ofx_tokens,
-                        cand_dt,
-                        float(cand["amount"]),
-                        cand_tokens,
-                        day_diff,
-                        bonus=6 if cand["source"] == "recurring" else 0,
-                    )
-                    if score is not None and score > best_tx_score:
-                        best_tx_score = score
-                        best_tx = cand
-
-                if best_tx is not None:
-                    final_cat = best_tx["category_id"] or category_id
-                    final_memo = memo or best_tx["memo"] or ""
-                    conn.execute(
-                        """
-                        UPDATE transactions
-                        SET date = ?, payee = ?, memo = ?, amount = ?, category_id = ?,
-                            fitid = ?, source = 'ofx', is_reconciled = 1
-                        WHERE id = ?
-                        """,
-                        (tx_date_str, payee, final_memo, amount, final_cat, fitid, best_tx["id"]),
-                    )
-                    reconciled_existing_count += 1
-                    continue
-
-                # 2) Try matching an upcoming active recurring rule arriving early/late (-7 to +15 days)
-                rule_cands = conn.execute(
-                    """
-                    SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
-                           start_date, end_date, next_due_date
-                    FROM recurring_transactions
-                    WHERE account_id = ? AND is_active = 1
-                    """,
-                    (account_id,),
-                ).fetchall()
-
-                best_rule = None
-                best_rule_score = -1
-                for rule in rule_cands:
-                    due_dt = parse_iso_date(rule["next_due_date"])
-                    delta_days = (due_dt - tx_dt).days  # positive = arrived early in OFX
-                    if delta_days < -7 or delta_days > 15:
-                        continue
-                    rule_tokens = _extract_tokens(f"{rule['payee']} {rule['memo']}")
-                    score = _score_candidate(
-                        tx_dt,
-                        amount,
-                        ofx_tokens,
-                        due_dt,
-                        float(rule["amount"]),
-                        rule_tokens,
-                        abs(delta_days),
-                        bonus=4,
-                    )
-                    if score is not None and score > best_rule_score:
-                        best_rule_score = score
-                        best_rule = rule
-
-                if best_rule is not None:
-                    final_cat = best_rule["category_id"] or category_id
-                    conn.execute(
-                        """
-                        INSERT INTO transactions (
-                            account_id, category_id, recurring_id, date, payee, memo,
-                            amount, fitid, source, is_reconciled
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ofx', 1)
-                        """,
-                        (
-                            account_id,
-                            final_cat,
-                            best_rule["id"],
-                            tx_date_str,
-                            payee,
-                            memo,
-                            amount,
-                            fitid,
-                        ),
-                    )
-                    due_dt = parse_iso_date(best_rule["next_due_date"])
-                    anchor_day = best_rule["day_of_month"] or parse_iso_date(best_rule["start_date"]).day
-                    next_due = advance_due_date(due_dt, best_rule["frequency"], anchor_day)
-                    end_dt = parse_iso_date(best_rule["end_date"]) if best_rule["end_date"] else None
-                    still_active = 0 if (end_dt is not None and next_due > end_dt) else 1
-                    conn.execute(
-                        """
-                        UPDATE recurring_transactions
-                        SET next_due_date = ?, last_generated_date = ?, is_active = ?
-                        WHERE id = ?
-                        """,
-                        (next_due.isoformat(), tx_date_str, still_active, best_rule["id"]),
-                    )
-                    imported_count += 1
-                    advanced_recurring_count += 1
-                    continue
-
-            cursor = conn.execute(
-                """
-                INSERT OR IGNORE INTO transactions (
-                    account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'ofx', 0)
-                """,
-                (account_id, category_id, tx_date_str, payee, memo, amount, fitid),
+            outcome = process_imported_bank_transaction(
+                conn,
+                account_id=account_id,
+                tx_date_str=tx_date_str,
+                amount=amount,
+                payee=payee,
+                memo=memo,
+                fitid=fitid,
+                source="ofx",
+                is_coming=False,
+                smart_reconcile=smart_reconcile,
+                default_reconciled=0,
             )
-            if cursor.rowcount > 0:
+            if outcome.action == "imported":
                 imported_count += 1
+            elif outcome.action == "reconciled":
+                reconciled_existing_count += 1
             else:
                 skipped_count += 1
+            if outcome.advanced_recurring:
+                advanced_recurring_count += 1
 
     # Save OFX account number on the account if it was empty
     if ofx_account_id:

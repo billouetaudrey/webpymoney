@@ -33,6 +33,7 @@ from database import (
 )
 from services.ofx_importer import import_ofx_file
 from services.qif_importer import import_qif_file
+from services.reconciliation import merge_transactions_pair
 from services.recurring_io import (
     export_recurring_csv,
     generate_recurring_template_csv,
@@ -1512,6 +1513,29 @@ def create_app(db_path: str | None = None) -> Flask:
             return jsonify({"id": tx_id, "is_reconciled": bool(new_val)})
         return _safe_redirect("transactions")
 
+    @app.route("/transactions/merge", methods=["POST"])
+    def merge_transactions_route():
+        id_1 = _safe_int(request.form.get("id_1"))
+        id_2 = _safe_int(request.form.get("id_2"))
+        if not id_1 or not id_2:
+            flash("Veuillez sélectionner exactement 2 opérations valides à fusionner.", "danger")
+            return _safe_redirect("transactions")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                merged = merge_transactions_pair(conn, id_1, id_2)
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return _safe_redirect("transactions")
+
+        acc_label = f" sur « {merged['account_name']} »" if merged.get("account_name") else ""
+        flash(
+            f"Opérations fusionnées avec succès : « {merged['payee']} » ({format_eur(merged['amount'])}). "
+            f"Solde actuel recalculé{acc_label} : {format_eur(merged['current_balance'])}.",
+            "success",
+        )
+        return _safe_redirect("transactions")
+
     @app.route("/transactions/<int:tx_id>/delete", methods=["POST"])
     def delete_transaction(tx_id: int):
         with db_session(app.config["DATABASE"]) as conn:
@@ -1568,7 +1592,7 @@ def create_app(db_path: str | None = None) -> Flask:
             f"{result.skipped_count} doublon(s) ignoré(s)",
         ]
         if result.reconciled_existing_count:
-            parts.append(f"{result.reconciled_existing_count} opération(s) rapprochée(s) avec l'existant")
+            parts.append(f"{result.reconciled_existing_count} opération(s) rapprochée(s)/fusionnée(s)")
         if result.advanced_recurring_count:
             parts.append(f"{result.advanced_recurring_count} mensualité(s) avancée(s) à l'échéance suivante")
         if result.statement_balance is not None:
@@ -1768,7 +1792,8 @@ def create_app(db_path: str | None = None) -> Flask:
     def bank_sync():
         result = woob_sync.sync_all_accounts(app.config["DATABASE"])
         if result.status == "ok":
-            flash(result.message, "success" if result.imported_count > 0 else "info")
+            is_changed = result.imported_count > 0 or result.reconciled_count > 0
+            flash(result.message, "success" if is_changed else "info")
         elif result.status == "expired":
             flash(
                 f"Authentification forte DSP2 / SécuriPass requise : {result.message} "

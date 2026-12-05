@@ -104,10 +104,27 @@
 <!-- Transactions Table -->
 <div class="card p-3 mb-4">
   {% if transactions %}
+  <div id="mergeActionBar" class="alert alert-primary d-none position-sticky top-0 z-2 shadow-sm d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3" role="region" aria-label="Actions de sélection">
+    <div class="d-flex align-items-center gap-2 small">
+      <i class="bi bi-intersect fs-5"></i>
+      <span id="mergeSelectionStatus" class="fw-medium"></span>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+      <button type="button" id="clearSelectionBtn" class="btn btn-outline-secondary btn-sm">
+        Annuler la sélection
+      </button>
+      <button type="button" id="openMergeModalBtn" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalMergeTransactions">
+        <i class="bi bi-arrow-left-right me-1"></i>Fusionner les 2 opérations
+      </button>
+    </div>
+  </div>
   <div class="table-responsive">
     <table class="table table-hover align-middle mb-0">
       <thead>
         <tr class="small text-body-secondary">
+          <th style="width:36px;" title="Sélection multiple pour fusion">
+            <i class="bi bi-check2-square"></i>
+          </th>
           <th style="width:42px;" title="Rapprochement bancaire">R</th>
           <th>Date</th>
           <th>Compte</th>
@@ -121,6 +138,21 @@
       <tbody>
         {% for tx in transactions %}
         <tr>
+          <td>
+            <input class="form-check-input tx-select-cb" type="checkbox"
+              value="{{ tx.id }}"
+              aria-label="Sélectionner l'opération {{ tx.payee }}"
+              data-id="{{ tx.id }}"
+              data-account-id="{{ tx.account_id }}"
+              data-account-name="{{ tx.account_name }}"
+              data-date="{{ tx.date | date_fr }}"
+              data-payee="{{ tx.payee }}"
+              data-memo="{{ tx.memo }}"
+              data-category="{{ tx.category_name }}"
+              data-source="{{ tx.source }}"
+              data-fitid="{{ tx.fitid or '' }}"
+              data-amount="{{ tx.amount | eur(true) }}">
+          </td>
           <td>
             <button type="button"
               class="btn btn-sm rounded-circle reconcile-btn {% if tx.is_reconciled %}btn-success{% else %}btn-outline-secondary{% endif %}"
@@ -294,6 +326,56 @@
     </form>
   </div>
 </div>
+
+<!-- Modal: Merge 2 Transactions -->
+<div class="modal fade" id="modalMergeTransactions" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <form class="modal-content" id="mergeTxForm" method="post" action="{{ url_for('merge_transactions_route') }}">
+      <input type="hidden" name="id_1" id="mergeId1">
+      <input type="hidden" name="id_2" id="mergeId2">
+      <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-intersect me-2 text-primary"></i>Fusionner les 2 opérations</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary mb-3">
+          Ces deux écritures seront combinées en une seule opération pointée (<code>R = 1</code>). L'identifiant bancaire (FITID) et la date de la banque sont conservés en priorité, avec le tiers et la catégorie saisis manuellement si disponibles, et le solde du compte sera recalculé automatiquement.
+        </p>
+        <div class="row g-3" id="mergePreviewContainer">
+          <div class="col-md-6">
+            <div class="card bg-body-tertiary border p-3 h-100">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="badge text-bg-secondary" id="mergeCardBadge1">Opération 1</span>
+                <span class="fw-bold tabular-nums" id="mergeCardAmount1"></span>
+              </div>
+              <div class="fw-semibold" id="mergeCardPayee1"></div>
+              <div class="small text-body-secondary mb-1" id="mergeCardMeta1"></div>
+              <div class="small text-body-secondary fst-italic" id="mergeCardMemo1"></div>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <div class="card bg-body-tertiary border p-3 h-100">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="badge text-bg-secondary" id="mergeCardBadge2">Opération 2</span>
+                <span class="fw-bold tabular-nums" id="mergeCardAmount2"></span>
+              </div>
+              <div class="fw-semibold" id="mergeCardPayee2"></div>
+              <div class="small text-body-secondary mb-1" id="mergeCardMeta2"></div>
+              <div class="small text-body-secondary fst-italic" id="mergeCardMemo2"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">
+          <i class="bi bi-check2-circle me-1"></i>Confirmer la fusion
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -339,6 +421,90 @@
         }
       });
     });
+
+    const mergeActionBar = document.getElementById("mergeActionBar");
+    const mergeStatusEl = document.getElementById("mergeSelectionStatus");
+    const openMergeModalBtn = document.getElementById("openMergeModalBtn");
+    const clearSelectionBtn = document.getElementById("clearSelectionBtn");
+    const checkboxes = Array.from(document.querySelectorAll(".tx-select-cb"));
+
+    function sourceLabel(src, fitid) {
+      const labels = {
+        woob: "Woob",
+        ofx: "OFX",
+        recurring: "Mensualité",
+        transfer: "Virement",
+        manual: "Manuel"
+      };
+      const base = labels[src] || src;
+      if (fitid && fitid.startsWith("pending_")) return `${base} · À venir`;
+      if (fitid) return `${base} · FITID`;
+      return base;
+    }
+
+    function populateMergeCard(idx, dataset) {
+      document.getElementById(`mergeCardBadge${idx}`).textContent = sourceLabel(dataset.source, dataset.fitid);
+      document.getElementById(`mergeCardAmount${idx}`).textContent = dataset.amount;
+      document.getElementById(`mergeCardPayee${idx}`).textContent = dataset.payee;
+      document.getElementById(`mergeCardMeta${idx}`).textContent = `${dataset.date} · ${dataset.accountName} · ${dataset.category}`;
+      document.getElementById(`mergeCardMemo${idx}`).textContent = dataset.memo ? `Mémo : ${dataset.memo}` : "Aucun mémo";
+    }
+
+    function updateMergeSelectionUI() {
+      if (!mergeActionBar) return;
+      const selected = checkboxes.filter((cb) => cb.checked);
+      if (selected.length === 0) {
+        mergeActionBar.classList.add("d-none");
+        return;
+      }
+      mergeActionBar.classList.remove("d-none");
+
+      if (selected.length === 2) {
+        const d1 = selected[0].dataset;
+        const d2 = selected[1].dataset;
+        const sameAccount = d1.accountId === d2.accountId;
+        const hasTransfer = d1.source === "transfer" || d2.source === "transfer";
+
+        if (sameAccount && !hasTransfer) {
+          mergeActionBar.classList.remove("alert-warning");
+          mergeActionBar.classList.add("alert-primary");
+          mergeStatusEl.textContent = `2 opérations sélectionnées sur « ${d1.accountName} » — prêtes à être fusionnées.`;
+          openMergeModalBtn.classList.remove("d-none");
+          openMergeModalBtn.disabled = false;
+          document.getElementById("mergeId1").value = d1.id;
+          document.getElementById("mergeId2").value = d2.id;
+          populateMergeCard(1, d1);
+          populateMergeCard(2, d2);
+          return;
+        }
+        mergeActionBar.classList.remove("alert-primary");
+        mergeActionBar.classList.add("alert-warning");
+        mergeStatusEl.textContent = hasTransfer
+          ? "Les virements internes liés ne peuvent pas être fusionnés."
+          : "Sélectionnez 2 opérations appartenant au même compte pour les fusionner.";
+        openMergeModalBtn.classList.add("d-none");
+        openMergeModalBtn.disabled = true;
+        return;
+      }
+
+      mergeActionBar.classList.remove("alert-primary");
+      mergeActionBar.classList.add("alert-warning");
+      mergeStatusEl.textContent = selected.length === 1
+        ? `1 opération sélectionnée (« ${selected[0].dataset.payee} ») — cochez une 2ᵉ opération du même compte pour fusionner.`
+        : `${selected.length} opérations sélectionnées — cochez exactement 2 opérations pour fusionner.`;
+      openMergeModalBtn.classList.add("d-none");
+      openMergeModalBtn.disabled = true;
+    }
+
+    checkboxes.forEach((cb) => cb.addEventListener("change", updateMergeSelectionUI));
+    if (clearSelectionBtn) {
+      clearSelectionBtn.addEventListener("click", () => {
+        checkboxes.forEach((cb) => {
+          cb.checked = false;
+        });
+        updateMergeSelectionUI();
+      });
+    }
   });
 </script>
 {% endblock %}

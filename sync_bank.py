@@ -26,9 +26,15 @@ def main() -> int:
             if result.min_consent_days_left is not None
             else ""
         )
+        extras = []
+        if result.reconciled_count:
+            extras.append(f"{result.reconciled_count} rapprochée(s)/fusionnée(s)")
+        if result.advanced_recurring_count:
+            extras.append(f"{result.advanced_recurring_count} mensualité(s) avancée(s)")
+        extra_str = f", {', '.join(extras)}" if extras else ""
         _log(
             f"OK — {result.accounts_synced} compte(s) synchronisé(s), "
-            f"{result.imported_count} nouvelle(s) opération(s), "
+            f"{result.imported_count} nouvelle(s) opération(s){extra_str}, "
             f"{result.skipped_count} doublon(s) ignoré(s){days_info}."
         )
         if result.min_consent_days_left is not None and result.min_consent_days_left < 10:

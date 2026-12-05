@@ -1,0 +1,433 @@
+"""Shared transaction reconciliation, recurring-rule matching, and manual merge helpers."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Any
+
+from database import get_accounts_with_balances, match_category_by_text
+from services.scheduler import advance_due_date, parse_iso_date
+
+
+@dataclass
+class BankTxOutcome:
+    """Result of processing a single imported bank transaction."""
+
+    action: str  # 'imported' | 'reconciled' | 'skipped'
+    advanced_recurring: bool = False
+
+
+def _build_merged_memo(
+    primary_memo: str,
+    secondary_memo: str,
+    extra_label: str = "",
+    chosen_payee: str = "",
+) -> str:
+    """Combine distinct non-empty memo strings cleanly without duplicating the payee."""
+    parts: list[str] = []
+    seen_lower: set[str] = set()
+    chosen_norm = (chosen_payee or "").strip().lower()
+
+    for raw in (primary_memo, secondary_memo, extra_label):
+        text = (raw or "").strip()
+        if not text:
+            continue
+        norm = text.lower()
+        if norm == chosen_norm:
+            continue
+        if norm in seen_lower:
+            continue
+        # Skip if strictly equal or already contained verbatim inside an existing part
+        if any(norm in existing for existing in seen_lower):
+            continue
+        seen_lower.add(norm)
+        parts.append(text)
+
+    return " | ".join(parts)
+
+
+def _advance_recurring_rule(
+    conn: sqlite3.Connection,
+    rule: sqlite3.Row,
+    settled_date_str: str,
+) -> None:
+    """Advance an active recurring rule to its next scheduled occurrence."""
+    due_dt = parse_iso_date(rule["next_due_date"])
+    anchor_day = rule["day_of_month"] or parse_iso_date(rule["start_date"]).day
+    next_due = advance_due_date(due_dt, rule["frequency"], anchor_day)
+    end_dt = parse_iso_date(rule["end_date"]) if rule["end_date"] else None
+    still_active = 0 if (end_dt is not None and next_due > end_dt) else 1
+    conn.execute(
+        """
+        UPDATE recurring_transactions
+        SET next_due_date = ?, last_generated_date = ?, is_active = ?
+        WHERE id = ?
+        """,
+        (next_due.isoformat(), settled_date_str, still_active, rule["id"]),
+    )
+
+
+def _find_matching_recurring_rule(
+    conn: sqlite3.Connection,
+    account_id: int,
+    tx_date_str: str,
+    amount: float,
+) -> sqlite3.Row | None:
+    """Find the closest active recurring rule matching exact amount within +/- 7 days."""
+    return conn.execute(
+        """
+        SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
+               start_date, end_date, next_due_date
+        FROM recurring_transactions
+        WHERE account_id = ?
+          AND is_active = 1
+          AND ABS(amount - ?) < 0.005
+          AND ABS(julianday(next_due_date) - julianday(?)) <= 7
+        ORDER BY ABS(julianday(next_due_date) - julianday(?)) ASC, id ASC
+        LIMIT 1
+        """,
+        (account_id, amount, tx_date_str, tx_date_str),
+    ).fetchone()
+
+
+def process_imported_bank_transaction(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    tx_date_str: str,
+    amount: float,
+    payee: str,
+    memo: str,
+    fitid: str,
+    source: str,
+    is_coming: bool = False,
+    smart_reconcile: bool = True,
+    default_reconciled: int = 1,
+) -> BankTxOutcome:
+    """Import a bank transaction with pending reconciliation and recurring-rule matching."""
+    clean_payee = (payee or "").strip() or "Opération bancaire"
+    clean_memo = (memo or "").strip()
+    clean_fitid = (fitid or "").strip()
+
+    if is_coming:
+        pending_fitid = (
+            clean_fitid if clean_fitid.startswith("pending_") else f"pending_{clean_fitid}"
+        )
+        settled_fitid = (
+            clean_fitid[len("pending_"):]
+            if clean_fitid.startswith("pending_")
+            else clean_fitid
+        )
+        existing_fitid = conn.execute(
+            """
+            SELECT id FROM transactions
+            WHERE account_id = ? AND fitid IN (?, ?)
+            LIMIT 1
+            """,
+            (account_id, pending_fitid, settled_fitid),
+        ).fetchone()
+        if existing_fitid:
+            return BankTxOutcome("skipped")
+
+        if smart_reconcile:
+            pending_cands = conn.execute(
+                """
+                SELECT id, payee, memo, category_id
+                FROM transactions
+                WHERE account_id = ?
+                  AND is_reconciled = 0
+                  AND (fitid IS NULL OR fitid = '')
+                  AND ABS(amount - ?) < 0.005
+                  AND ABS(julianday(date) - julianday(?)) <= 7
+                """,
+                (account_id, amount, tx_date_str),
+            ).fetchall()
+            if len(pending_cands) == 1:
+                cand = pending_cands[0]
+                kept_payee = (cand["payee"] or "").strip() or clean_payee
+                fallback_cat = match_category_by_text(conn, kept_payee, clean_memo or clean_payee, amount)
+                final_cat = cand["category_id"] if cand["category_id"] is not None else fallback_cat
+                final_memo = clean_memo or (clean_payee if clean_payee != kept_payee else (cand["memo"] or ""))
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET fitid = ?, date = ?, memo = ?, payee = ?, category_id = ?, is_reconciled = 0
+                    WHERE id = ?
+                    """,
+                    (pending_fitid, tx_date_str, final_memo, kept_payee, final_cat, cand["id"]),
+                )
+                return BankTxOutcome("skipped")
+
+        category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
+        cursor = conn.execute(
+            """
+            INSERT OR IGNORE INTO transactions (
+                account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+            """,
+            (account_id, category_id, tx_date_str, clean_payee, clean_memo, amount, pending_fitid, source),
+        )
+        return BankTxOutcome("imported" if cursor.rowcount > 0 else "skipped")
+
+    # Settled bank transaction
+    already_exists = conn.execute(
+        "SELECT id FROM transactions WHERE account_id = ? AND fitid = ? LIMIT 1",
+        (account_id, clean_fitid),
+    ).fetchone()
+    if already_exists:
+        return BankTxOutcome("skipped")
+
+    if smart_reconcile:
+        # 1) Match an existing unreconciled pending transaction (manual, recurring, or Woob pending_)
+        candidates = conn.execute(
+            """
+            SELECT id, date, payee, memo, amount, category_id, fitid, source, recurring_id
+            FROM transactions
+            WHERE account_id = ?
+              AND is_reconciled = 0
+              AND (fitid IS NULL OR fitid = '' OR fitid LIKE 'pending_%')
+              AND ABS(amount - ?) < 0.005
+              AND ABS(julianday(date) - julianday(?)) <= 7
+            """,
+            (account_id, amount, tx_date_str),
+        ).fetchall()
+
+        if len(candidates) == 1:
+            cand = candidates[0]
+            cand_fitid = str(cand["fitid"] or "")
+            is_woob_pending = cand_fitid.startswith("pending_")
+            cand_payee = (cand["payee"] or "").strip()
+            final_payee = cand_payee or clean_payee
+            final_cat = cand["category_id"]
+            cand_rec_id = cand["recurring_id"]
+            advanced_recurring = False
+
+            # If a Woob 'pending_' row is settling and matches an active recurring rule not yet materialized,
+            # adopt its clean payee/category and advance the rule so it won't create a duplicate later.
+            if is_woob_pending and cand_rec_id is None:
+                rule = _find_matching_recurring_rule(conn, account_id, tx_date_str, amount)
+                if rule is not None:
+                    final_payee = (rule["payee"] or "").strip() or final_payee
+                    if final_cat is None:
+                        final_cat = rule["category_id"]
+                    conflict = conn.execute(
+                        "SELECT 1 FROM transactions WHERE recurring_id = ? AND date = ? AND id != ? LIMIT 1",
+                        (rule["id"], tx_date_str, cand["id"]),
+                    ).fetchone()
+                    if not conflict:
+                        cand_rec_id = rule["id"]
+                    _advance_recurring_rule(conn, rule, tx_date_str)
+                    advanced_recurring = True
+
+            if final_cat is None:
+                final_cat = match_category_by_text(conn, final_payee, clean_memo or clean_payee, amount)
+
+            final_memo = clean_memo or (
+                clean_payee if clean_payee != final_payee else (cand["memo"] or "")
+            )
+            conn.execute(
+                """
+                UPDATE transactions
+                SET fitid = ?, date = ?, memo = ?, payee = ?, category_id = ?,
+                    recurring_id = ?, is_reconciled = 1
+                WHERE id = ?
+                """,
+                (
+                    clean_fitid,
+                    tx_date_str,
+                    final_memo,
+                    final_payee,
+                    final_cat,
+                    cand_rec_id,
+                    cand["id"],
+                ),
+            )
+            return BankTxOutcome("reconciled", advanced_recurring=advanced_recurring)
+
+        # 2) No pending transaction matched: check active recurring schedule within +/- 7 days
+        rule = _find_matching_recurring_rule(conn, account_id, tx_date_str, amount)
+        if rule is not None:
+            final_payee = (rule["payee"] or "").strip() or clean_payee
+            auto_cat = match_category_by_text(conn, final_payee, clean_memo or clean_payee, amount)
+            final_cat = rule["category_id"] if rule["category_id"] is not None else auto_cat
+            final_memo = clean_memo or (
+                clean_payee if clean_payee != final_payee else (rule["memo"] or "")
+            )
+            conflict = conn.execute(
+                "SELECT 1 FROM transactions WHERE recurring_id = ? AND date = ? LIMIT 1",
+                (rule["id"], tx_date_str),
+            ).fetchone()
+            link_rec_id = None if conflict else rule["id"]
+
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO transactions (
+                    account_id, category_id, recurring_id, date, payee, memo,
+                    amount, fitid, source, is_reconciled
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    account_id,
+                    final_cat,
+                    link_rec_id,
+                    tx_date_str,
+                    final_payee,
+                    final_memo,
+                    amount,
+                    clean_fitid,
+                    source,
+                ),
+            )
+            if cursor.rowcount > 0:
+                _advance_recurring_rule(conn, rule, tx_date_str)
+                return BankTxOutcome("imported", advanced_recurring=True)
+            return BankTxOutcome("skipped")
+
+    category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
+    cursor = conn.execute(
+        """
+        INSERT OR IGNORE INTO transactions (
+            account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            account_id,
+            category_id,
+            tx_date_str,
+            clean_payee,
+            clean_memo,
+            amount,
+            clean_fitid,
+            source,
+            default_reconciled,
+        ),
+    )
+    return BankTxOutcome("imported" if cursor.rowcount > 0 else "skipped")
+
+
+def _tx_priority_key(tx: sqlite3.Row) -> tuple[int, int, str, int]:
+    """Rank transactions to keep during manual merge (bank FITID first, then newest)."""
+    fitid = str(tx["fitid"] or "").strip()
+    has_settled_fitid = 1 if (fitid and not fitid.startswith("pending_")) else 0
+    has_any_fitid = 1 if fitid else 0
+    return (has_settled_fitid, has_any_fitid, str(tx["date"]), int(tx["id"]))
+
+
+def merge_transactions_pair(
+    conn: sqlite3.Connection,
+    id_1: int,
+    id_2: int,
+) -> dict[str, Any]:
+    """Merge two duplicate transactions from the same account into a single reconciled row."""
+    if id_1 == id_2:
+        raise ValueError("Sélectionnez deux opérations distinctes à fusionner.")
+
+    tx_1 = conn.execute("SELECT * FROM transactions WHERE id = ?", (id_1,)).fetchone()
+    tx_2 = conn.execute("SELECT * FROM transactions WHERE id = ?", (id_2,)).fetchone()
+    if not tx_1 or not tx_2:
+        raise ValueError("Une des opérations sélectionnées est introuvable.")
+
+    if int(tx_1["account_id"]) != int(tx_2["account_id"]):
+        raise ValueError("Les deux opérations doivent appartenir au même compte.")
+
+    if tx_1["transfer_group_id"] or tx_2["transfer_group_id"] or tx_1["source"] == "transfer" or tx_2["source"] == "transfer":
+        raise ValueError("Impossible de fusionner un virement interne lié à un autre compte.")
+
+    if _tx_priority_key(tx_1) >= _tx_priority_key(tx_2):
+        primary, secondary = tx_1, tx_2
+    else:
+        primary, secondary = tx_2, tx_1
+
+    account_id = int(primary["account_id"])
+    final_fitid = (
+        str(primary["fitid"] or "").strip()
+        or str(secondary["fitid"] or "").strip()
+        or None
+    )
+    final_date = str(primary["date"])
+
+    primary_payee = (primary["payee"] or "").strip()
+    secondary_payee = (secondary["payee"] or "").strip()
+    primary_is_bank = primary["source"] in ("woob", "ofx") or bool(primary["fitid"])
+    secondary_is_manual = secondary["source"] in ("manual", "recurring") and not secondary["fitid"]
+
+    extra_label = ""
+    if primary_is_bank and secondary_is_manual and secondary_payee:
+        # Preserve readable manual/recurring payee while keeping bank label in memo
+        final_payee = secondary_payee
+        extra_label = primary_payee
+    else:
+        final_payee = primary_payee or secondary_payee or "Opération bancaire"
+        other_payee = secondary_payee if final_payee == primary_payee else primary_payee
+        if other_payee and other_payee.lower() != final_payee.lower():
+            extra_label = other_payee
+
+    if secondary_is_manual and secondary["category_id"] is not None and primary_is_bank:
+        final_category_id = secondary["category_id"]
+    else:
+        final_category_id = (
+            primary["category_id"]
+            if primary["category_id"] is not None
+            else secondary["category_id"]
+        )
+
+    final_memo = _build_merged_memo(
+        primary["memo"] or "",
+        secondary["memo"] or "",
+        extra_label=extra_label,
+        chosen_payee=final_payee,
+    )
+
+    candidate_rec_id = (
+        primary["recurring_id"]
+        if primary["recurring_id"] is not None
+        else secondary["recurring_id"]
+    )
+
+    # Delete the duplicate row first so unique indexes on (account_id, fitid) and (recurring_id, date) never conflict
+    conn.execute("DELETE FROM transactions WHERE id = ?", (secondary["id"],))
+
+    if candidate_rec_id is not None:
+        conflict = conn.execute(
+            "SELECT 1 FROM transactions WHERE recurring_id = ? AND date = ? AND id != ? LIMIT 1",
+            (candidate_rec_id, final_date, primary["id"]),
+        ).fetchone()
+        if conflict:
+            candidate_rec_id = None
+
+    conn.execute(
+        """
+        UPDATE transactions
+        SET date = ?, payee = ?, memo = ?, category_id = ?, recurring_id = ?,
+            fitid = ?, is_reconciled = 1
+        WHERE id = ?
+        """,
+        (
+            final_date,
+            final_payee,
+            final_memo,
+            final_category_id,
+            candidate_rec_id,
+            final_fitid,
+            primary["id"],
+        ),
+    )
+
+    accounts = get_accounts_with_balances(conn, include_archived=True)
+    acc_info = next((a for a in accounts if int(a["id"]) == account_id), None)
+
+    return {
+        "kept_id": int(primary["id"]),
+        "deleted_id": int(secondary["id"]),
+        "account_id": account_id,
+        "account_name": acc_info["name"] if acc_info else "",
+        "payee": final_payee,
+        "amount": float(primary["amount"]),
+        "date": final_date,
+        "current_balance": float(acc_info["current_balance"]) if acc_info else 0.0,
+        "reconciled_balance": float(acc_info["reconciled_balance"]) if acc_info else 0.0,
+    }

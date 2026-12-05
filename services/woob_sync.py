@@ -28,7 +28,8 @@ from woob.exceptions import (
 from woob.tools.backend import Module
 from woob.tools.storage import StandardStorage
 
-from database import DEFAULT_DB_PATH, db_session, match_category_by_text
+from database import DEFAULT_DB_PATH, db_session
+from services.reconciliation import process_imported_bank_transaction
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
@@ -93,11 +94,29 @@ class WoobSyncResult:
 
     status: str = "ok"  # 'ok' | 'expired' | 'error'
     imported_count: int = 0
+    reconciled_count: int = 0
+    advanced_recurring_count: int = 0
     skipped_count: int = 0
     accounts_synced: int = 0
     discovered_accounts: list[dict[str, Any]] = field(default_factory=list)
     message: str = ""
     min_consent_days_left: int | None = None
+
+
+def _format_sync_summary(
+    imported_count: int,
+    reconciled_count: int,
+    advanced_recurring_count: int,
+    skipped_count: int,
+) -> str:
+    """Format a concise French summary of imported, reconciled, and skipped items."""
+    parts = [f"{imported_count} nouvelle(s) opération(s)"]
+    if reconciled_count:
+        parts.append(f"{reconciled_count} rapprochée(s)/fusionnée(s)")
+    if advanced_recurring_count:
+        parts.append(f"{advanced_recurring_count} mensualité(s) avancée(s)")
+    parts.append(f"{skipped_count} ignorée(s)")
+    return ", ".join(parts)
 
 
 def get_woob_workdir() -> str:
@@ -388,12 +407,29 @@ def _extract_error_message(exc: BaseException) -> str:
     return str(exc)
 
 
+def _iter_account_transactions_ordered(backend: Module, acc: Any) -> list[tuple[Any, bool]]:
+    """Fetch settled history first, then upcoming (coming) transactions if supported."""
+    items: list[tuple[Any, bool]] = [
+        (tr, bool(getattr(tr, "coming", False)))
+        for tr in backend.iter_history(acc)
+    ]
+    if hasattr(backend, "iter_coming"):
+        try:
+            for tr in backend.iter_coming(acc):
+                items.append((tr, True))
+        except NotImplementedError:
+            pass
+    return items
+
+
 def _sync_loaded_backends(
     conn: sqlite3.Connection,
     backends: list[Module],
 ) -> WoobSyncResult:
     """Synchronize transactions from already-authenticated Woob backends into SQLite."""
     imported_total = 0
+    reconciled_total = 0
+    advanced_recurring_total = 0
     skipped_total = 0
     accounts_synced = 0
     discovered: list[dict[str, Any]] = []
@@ -428,7 +464,7 @@ def _sync_loaded_backends(
                 last_ofx_date = date.fromisoformat(str(last_ofx_row["max_dt"])[:10])
                 ofx_cutoff = last_ofx_date - timedelta(days=3)
 
-            for tr in backend.iter_history(acc):
+            for tr, is_coming in _iter_account_transactions_ordered(backend, acc):
                 tx_date_str = _normalize_woob_date(getattr(tr, "date", None) or getattr(tr, "rdate", None))
                 tx_dt = date.fromisoformat(tx_date_str)
                 try:
@@ -440,17 +476,25 @@ def _sync_loaded_backends(
                 payee = str(getattr(tr, "label", "") or raw_label or "Opération bancaire").strip()
                 memo = "" if raw_label == payee else raw_label
 
-                # Skip history strictly older than (last OFX date - 3 days)
-                if ofx_cutoff is not None and tx_dt < ofx_cutoff:
+                # Skip settled history strictly older than (last OFX date - 3 days)
+                if not is_coming and ofx_cutoff is not None and tx_dt < ofx_cutoff:
                     skipped_total += 1
                     continue
 
-                # On the 3-day OFX overlap window, avoid duplicating matching (account_id, date, amount)
-                if ofx_cutoff is not None and last_ofx_date is not None and ofx_cutoff <= tx_dt <= last_ofx_date:
+                # On the 3-day OFX overlap window, avoid duplicating already-imported/reconciled items
+                if (
+                    not is_coming
+                    and ofx_cutoff is not None
+                    and last_ofx_date is not None
+                    and ofx_cutoff <= tx_dt <= last_ofx_date
+                ):
                     existing_same = conn.execute(
                         """
                         SELECT id FROM transactions
-                        WHERE account_id = ? AND date = ? AND ABS(amount - ?) < 0.01
+                        WHERE account_id = ?
+                          AND date = ?
+                          AND ABS(amount - ?) < 0.01
+                          AND (source = 'ofx' OR is_reconciled = 1)
                         LIMIT 1
                         """,
                         (local_id, tx_date_str, amount),
@@ -460,22 +504,27 @@ def _sync_loaded_backends(
                         continue
 
                 fitid = _build_woob_fitid(woob_id, tr, tx_date_str, amount, raw_label)
-                category_id = match_category_by_text(conn, payee, memo, amount)
-                is_reconciled = 0 if getattr(tr, "coming", False) else 1
-
-                cursor = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO transactions (
-                        account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'woob', ?)
-                    """,
-                    (local_id, category_id, tx_date_str, payee, memo, amount, fitid, is_reconciled),
+                outcome = process_imported_bank_transaction(
+                    conn,
+                    account_id=local_id,
+                    tx_date_str=tx_date_str,
+                    amount=amount,
+                    payee=payee,
+                    memo=memo,
+                    fitid=fitid,
+                    source="woob",
+                    is_coming=is_coming,
+                    smart_reconcile=True,
+                    default_reconciled=1,
                 )
-                if cursor.rowcount > 0:
+                if outcome.action == "imported":
                     imported_total += 1
+                elif outcome.action == "reconciled":
+                    reconciled_total += 1
                 else:
                     skipped_total += 1
+                if outcome.advanced_recurring:
+                    advanced_recurring_total += 1
 
             conn.execute(
                 """
@@ -504,13 +553,21 @@ def _sync_loaded_backends(
             except ValueError:
                 pass
 
+    summary = _format_sync_summary(
+        imported_total,
+        reconciled_total,
+        advanced_recurring_total,
+        skipped_total,
+    )
     return WoobSyncResult(
         status="ok",
         imported_count=imported_total,
+        reconciled_count=reconciled_total,
+        advanced_recurring_count=advanced_recurring_total,
         skipped_count=skipped_total,
         accounts_synced=accounts_synced,
         discovered_accounts=discovered,
-        message=f"Synchronisation terminée : {imported_total} nouvelle(s) opération(s), {skipped_total} ignorée(s).",
+        message=f"Synchronisation terminée : {summary}.",
         min_consent_days_left=min_days,
     )
 
@@ -737,16 +794,20 @@ class RenewalManager:
             with db_session(db_path) as conn:
                 sync_res = _sync_loaded_backends(conn, backends)
 
+            summary = _format_sync_summary(
+                sync_res.imported_count,
+                sync_res.reconciled_count,
+                sync_res.advanced_recurring_count,
+                sync_res.skipped_count,
+            )
             self._set_state(
                 "success",
-                message=(
-                    f"Accès renouvelé pour 90 jours (jusqu'au {new_expiry}) — "
-                    f"{sync_res.imported_count} nouvelle(s) opération(s), "
-                    f"{sync_res.skipped_count} ignorée(s)."
-                ),
+                message=f"Accès renouvelé pour 90 jours (jusqu'au {new_expiry}) — {summary}.",
                 accounts_found=discovered,
                 sync_result={
                     "imported_count": sync_res.imported_count,
+                    "reconciled_count": sync_res.reconciled_count,
+                    "advanced_recurring_count": sync_res.advanced_recurring_count,
                     "skipped_count": sync_res.skipped_count,
                     "accounts_synced": sync_res.accounts_synced,
                     "consent_expires_at": new_expiry,
