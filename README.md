@@ -14,7 +14,7 @@ Application web de gestion de finances personnelles inspirée de **Microsoft Mon
   - Vue distincte et pliable par compte avec sauvegarde d'état (`localStorage`), bouton **Tout plier / Tout déplier**, **Solde actuel**, **Solde pointé** et **Solde minimum du mois en cours** calculé jour par jour (réel + mensualités).
   - **Capacité d'épargne** activable par compte (épargne mensuelle structurelle, épargne réelle du mois hors virements, marge avant solde minimum, projection à 12 mois).
   - Modale **« Personnaliser »** sauvegardée côté serveur dans `app_settings` (bandeau global, graphiques/blocs par compte, visibilité des comptes).
-  - Audit strict des totaux Revenus / Dépenses *(hors virements internes et soldes initiaux dupliqués)*.
+  - Audit strict des totaux Revenus / Dépenses *(hors virements internes et soldes initiaux dupliqués)*, avec détection automatique des virements inter-comptes (`± 3 jours`, montants opposés) et libellés d'épargne/transfert lors des imports Woob, OFX, QIF et mensualités.
 - **Rapprochement automatique & fusion d'opérations** :
   - Lors des synchronisations Woob et imports OFX, détection automatique des opérations en attente (`is_reconciled = 0`, `fitid` vide ou `pending_*`, montant identique à ± 7 jours) pour fusionner sur place sans doublon en conservant le tiers et la catégorie utilisateur.
   - Rapprochement automatique avec l'échéancier des mensualités actives (montant identique à ± 7 jours) avec avancement automatique à l'échéance suivante.

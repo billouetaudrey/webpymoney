@@ -15,6 +15,7 @@ import chardet
 from bs4 import XMLParsedAsHTMLWarning
 from ofxparse import OfxParser
 
+from database import detect_cross_account_transfers
 from services.reconciliation import process_imported_bank_transaction
 
 _ENTITY_RE = re.compile(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)")
@@ -261,6 +262,8 @@ def import_ofx_file(
                 skipped_count += 1
             if outcome.advanced_recurring:
                 advanced_recurring_count += 1
+
+    detect_cross_account_transfers(conn)
 
     # Save OFX account number on the account if it was empty
     if ofx_account_id:

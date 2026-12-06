@@ -32,7 +32,7 @@ from woob.exceptions import (
 from woob.tools.backend import Module
 from woob.tools.storage import StandardStorage
 
-from database import DEFAULT_DB_PATH, db_session
+from database import DEFAULT_DB_PATH, db_session, detect_cross_account_transfers
 from services.reconciliation import process_imported_bank_transaction
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -792,6 +792,9 @@ def _sync_loaded_backends(
                 """,
                 (b_status, err_msg, backend.name),
             )
+
+    if accounts_synced > 0:
+        detect_cross_account_transfers(conn)
 
     if discovered:
         save_discovered_accounts(discovered, replace_backends=synced_backend_names)

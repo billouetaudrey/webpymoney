@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from datetime import date
 from typing import Any, Iterator
@@ -61,31 +63,6 @@ def db_session(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     except Exception:
         conn.rollback()
         raise
-        conn.execute(
-            """
-            UPDATE transactions
-            SET is_transfer = 1
-            WHERE COALESCE(is_transfer, 0) = 0
-              AND (
-                source = 'transfer'
-                OR category_id IN (
-                    SELECT id FROM categories
-                    WHERE type = 'transfer'
-                       OR LOWER(name) LIKE '%virement%'
-                       OR LOWER(name) LIKE '%transfert%'
-                )
-                OR LOWER(payee) LIKE 'virement vers %'
-                OR LOWER(payee) LIKE 'virement depuis %'
-                OR LOWER(payee) LIKE 'virement → %'
-                OR LOWER(payee) LIKE 'virement ← %'
-                OR LOWER(payee) LIKE '%virement interne%'
-                OR LOWER(payee) LIKE '%vir interne%'
-                OR LOWER(payee) LIKE '%virement de compte à compte%'
-                OR LOWER(payee) LIKE '%virement compte à compte%'
-              )
-            """
-        )
-        conn.commit()
     finally:
         conn.close()
 
@@ -376,16 +353,30 @@ def init_db(db_path: str | None = None) -> None:
                     SELECT id FROM categories
                     WHERE type = 'transfer'
                        OR LOWER(name) LIKE '%virement%'
+                       OR LOWER(name) LIKE '%virmt%'
                        OR LOWER(name) LIKE '%transfert%'
+                )
+                OR (
+                    category_id IN (
+                        SELECT id FROM categories
+                        WHERE LOWER(name) LIKE '%epargne%'
+                           OR LOWER(name) LIKE '%épargne%'
+                    )
+                    AND LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) NOT LIKE '%caisse d''epargne%'
+                    AND LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) NOT LIKE '%caisse d epargne%'
                 )
                 OR LOWER(payee) LIKE 'virement vers %'
                 OR LOWER(payee) LIKE 'virement depuis %'
                 OR LOWER(payee) LIKE 'virement → %'
                 OR LOWER(payee) LIKE 'virement ← %'
-                OR LOWER(payee) LIKE '%virement interne%'
-                OR LOWER(payee) LIKE '%vir interne%'
-                OR LOWER(payee) LIKE '%virement de compte à compte%'
-                OR LOWER(payee) LIKE '%virement compte à compte%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%virement interne%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%vir interne%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%virement de compte%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%virement compte a compte%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%vers livret%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%depuis livret%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%macsf-epar%'
+                OR LOWER(COALESCE(payee, '') || ' ' || COALESCE(memo, '')) LIKE '%cumul epargne macsf%'
               )
             """
         )
@@ -451,6 +442,21 @@ def get_categories(conn: sqlite3.Connection, cat_type: str | None = None) -> lis
     return [dict(row) for row in rows]
 
 
+def _normalize_search_text(text: str) -> str:
+    """Lowercase and strip diacritics for resilient French banking label matching."""
+    decomposed = unicodedata.normalize("NFD", str(text or ""))
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", stripped).strip().lower()
+
+
+def _is_caisse_epargne_bank_charge(norm_text: str) -> bool:
+    """Guard against treating bank name 'Caisse d'Epargne' on non-savings bills as savings."""
+    if "caisse d epargne" not in norm_text and "caisse d'epargne" not in norm_text:
+        return False
+    explicit_savings = ("livret", "pel ", "cel ", "ldds", "lep ", "virement vers", "virement depuis", "vir interne")
+    return not any(tok in norm_text for tok in explicit_savings)
+
+
 def match_category_by_text(
     conn: sqlite3.Connection,
     payee: str,
@@ -459,6 +465,13 @@ def match_category_by_text(
 ) -> int | None:
     """Find best matching category ID based on keyword rules and transaction sign."""
     text = f"{payee} {memo}".lower()
+    norm_text = _normalize_search_text(f"{payee} {memo}")
+    # Prevent bank name "Caisse d'Epargne" in non-savings bills from matching keyword "epargne"
+    sanitized_for_kw = (
+        re.sub(r"caisse d[' ]epargne", "banque_ce", norm_text)
+        if _is_caisse_epargne_bank_charge(norm_text)
+        else norm_text
+    )
     expected_type = "income" if amount >= 0 else "expense"
 
     categories = conn.execute(
@@ -469,16 +482,16 @@ def match_category_by_text(
     for cat in categories:
         if cat["type"] != expected_type:
             continue
-        keywords = [kw.strip().lower() for kw in cat["keywords"].split(",") if kw.strip()]
-        if any(kw in text for kw in keywords):
+        keywords = [_normalize_search_text(kw) for kw in cat["keywords"].split(",") if kw.strip()]
+        if any(kw in sanitized_for_kw or kw in text for kw in keywords if kw != "epargne" or kw in sanitized_for_kw):
             return int(cat["id"])
 
     # Second pass: match transfer keywords regardless of sign
     for cat in categories:
         if cat["type"] != "transfer":
             continue
-        keywords = [kw.strip().lower() for kw in cat["keywords"].split(",") if kw.strip()]
-        if any(kw in text for kw in keywords):
+        keywords = [_normalize_search_text(kw) for kw in cat["keywords"].split(",") if kw.strip()]
+        if any(kw in norm_text or kw in text for kw in keywords):
             return int(cat["id"])
 
     # Fallback to 'Divers' or 'Autres revenus'
@@ -490,8 +503,78 @@ def match_category_by_text(
     return int(fallback["id"]) if fallback else None
 
 
-def is_transfer_category(conn: sqlite3.Connection, category_id: int | None) -> bool:
-    """Return True if a category represents an internal transfer."""
+def is_internal_transfer_label(payee: str, memo: str = "") -> bool:
+    """Return True when transaction labels clearly identify an internal or savings transfer."""
+    norm_payee = _normalize_search_text(payee)
+    norm_memo = _normalize_search_text(memo)
+    combined = f"{norm_payee} {norm_memo}".strip()
+    if not combined or _is_caisse_epargne_bank_charge(combined):
+        return False
+
+    explicit_phrases = (
+        "virement interne",
+        "vir interne",
+        "virement de compte",
+        "virement compte a compte",
+        "virement vers ",
+        "virement depuis ",
+        "virement ->",
+        "virement <-",
+        "vers livret",
+        "depuis livret",
+        "virement livret",
+        "vir livret",
+        "vers lep",
+        "depuis lep",
+        "vers ldd",
+        "depuis ldd",
+        "vers pel",
+        "depuis pel",
+        "vers cel",
+        "depuis cel",
+        "vers pea",
+        "depuis pea",
+        "vers compte courant",
+        "depuis compte courant",
+        "vers compte epargne",
+        "depuis compte epargne",
+        "macsf-epar",
+        "cumul epargne",
+    )
+    if any(phrase in combined for phrase in explicit_phrases):
+        return True
+
+    has_vir_prefix = (
+        norm_payee.startswith("vir ")
+        or norm_payee.startswith("virement")
+        or norm_memo.startswith("vir ")
+        or norm_memo.startswith("virement")
+    )
+    if has_vir_prefix:
+        savings_targets = (
+            "livret a",
+            "livret jeune",
+            "livret epargne",
+            "livret bleu",
+            "livret dev",
+            "compte a compte",
+            "mon compte",
+            "compte courant",
+            "compte epargne",
+        )
+        if any(target in combined for target in savings_targets):
+            return True
+
+    return False
+
+
+def is_transfer_category(
+    conn: sqlite3.Connection,
+    category_id: int | None,
+    payee: str = "",
+    memo: str = "",
+) -> bool:
+    """Return True if a category represents an internal transfer or savings allocation."""
     if not category_id:
         return False
     row = conn.execute(
@@ -500,8 +583,80 @@ def is_transfer_category(conn: sqlite3.Connection, category_id: int | None) -> b
     ).fetchone()
     if not row:
         return False
-    name_low = (row["name"] or "").lower()
-    return row["type"] == "transfer" or "virement" in name_low or "transfert" in name_low
+    name_norm = _normalize_search_text(row["name"] or "")
+    if row["type"] == "transfer" or any(tok in name_norm for tok in ("virement", "virmt", "transfert")):
+        return True
+    if "epargne" in name_norm:
+        combined = _normalize_search_text(f"{payee} {memo}")
+        if combined and _is_caisse_epargne_bank_charge(combined):
+            return False
+        return True
+    return False
+
+
+def detect_cross_account_transfers(
+    conn: sqlite3.Connection,
+    date_prefix: str | None = None,
+) -> int:
+    """Pair opposite-amount transactions across distinct active accounts (+/- 3 days) as transfers."""
+    date_filter = "AND t.date LIKE ?" if date_prefix else ""
+    params: list[Any] = [f"{date_prefix}%"] if date_prefix else []
+
+    rows = conn.execute(
+        f"""
+        SELECT t.id, t.account_id, t.date, t.amount, t.payee, t.memo,
+               COALESCE(t.is_transfer, 0) AS is_transfer
+        FROM transactions t
+        JOIN accounts a ON a.id = t.account_id
+        WHERE a.is_archived = 0
+          AND ABS(t.amount) > 0.005
+          {date_filter}
+        ORDER BY t.date ASC, t.id ASC
+        """,
+        params,
+    ).fetchall()
+
+    debits = [dict(r) for r in rows if float(r["amount"]) < 0]
+    credits = [dict(r) for r in rows if float(r["amount"]) > 0]
+
+    candidates: list[tuple[int, int, int, int]] = []
+    for c_row in credits:
+        c_date = date.fromisoformat(str(c_row["date"])[:10])
+        c_amt = float(c_row["amount"])
+        for d_row in debits:
+            if int(c_row["account_id"]) == int(d_row["account_id"]):
+                continue
+            d_amt = float(d_row["amount"])
+            if abs(c_amt + d_amt) > 0.01:
+                continue
+            d_date = date.fromisoformat(str(d_row["date"])[:10])
+            gap = abs((c_date - d_date).days)
+            if gap <= 3:
+                candidates.append((gap, abs(int(c_row["id"]) - int(d_row["id"])), int(c_row["id"]), int(d_row["id"])))
+
+    candidates.sort()
+    used_ids: set[int] = set()
+    to_flag: list[int] = []
+    for _gap, _id_diff, c_id, d_id in candidates:
+        if c_id in used_ids or d_id in used_ids:
+            continue
+        used_ids.add(c_id)
+        used_ids.add(d_id)
+        to_flag.extend((c_id, d_id))
+
+    if not to_flag:
+        return 0
+
+    placeholders = ",".join("?" for _ in to_flag)
+    cursor = conn.execute(
+        f"""
+        UPDATE transactions
+        SET is_transfer = 1
+        WHERE id IN ({placeholders}) AND COALESCE(is_transfer, 0) = 0
+        """,
+        to_flag,
+    )
+    return int(cursor.rowcount)
 
 
 def get_app_setting(conn: sqlite3.Connection, key: str, default: Any = None) -> Any:

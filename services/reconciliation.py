@@ -6,7 +6,12 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from database import get_accounts_with_balances, is_transfer_category, match_category_by_text
+from database import (
+    get_accounts_with_balances,
+    is_internal_transfer_label,
+    is_transfer_category,
+    match_category_by_text,
+)
 from services.scheduler import advance_due_date, parse_iso_date
 
 
@@ -91,6 +96,23 @@ def _find_matching_recurring_rule(
     ).fetchone()
 
 
+def _is_bank_tx_transfer(
+    conn: sqlite3.Connection,
+    category_id: int | None,
+    payee: str,
+    memo: str,
+    source: str = "",
+) -> int:
+    """Return 1 when a transaction belongs to internal transfer/savings rules or labels."""
+    if source == "transfer":
+        return 1
+    if is_transfer_category(conn, category_id, payee=payee, memo=memo):
+        return 1
+    if is_internal_transfer_label(payee, memo):
+        return 1
+    return 0
+
+
 def process_imported_bank_transaction(
     conn: sqlite3.Connection,
     *,
@@ -160,7 +182,7 @@ def process_imported_bank_transaction(
                 return BankTxOutcome("skipped")
 
         category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
-        tx_is_transfer = 1 if is_transfer_category(conn, category_id) else 0
+        tx_is_transfer = _is_bank_tx_transfer(conn, category_id, clean_payee, clean_memo, source=source)
         cursor = conn.execute(
             """
             INSERT OR IGNORE INTO transactions (
@@ -228,7 +250,13 @@ def process_imported_bank_transaction(
             final_memo = clean_memo or (
                 clean_payee if clean_payee != final_payee else (cand["memo"] or "")
             )
-            tx_is_transfer = 1 if (cand["source"] == "transfer" or is_transfer_category(conn, final_cat)) else 0
+            tx_is_transfer = _is_bank_tx_transfer(
+                conn,
+                final_cat,
+                final_payee,
+                f"{final_memo} {clean_memo} {clean_payee}",
+                source=str(cand["source"] or ""),
+            )
             conn.execute(
                 """
                 UPDATE transactions
@@ -264,7 +292,7 @@ def process_imported_bank_transaction(
             ).fetchone()
             link_rec_id = None if conflict else rule["id"]
 
-            tx_is_transfer = 1 if is_transfer_category(conn, final_cat) else 0
+            tx_is_transfer = _is_bank_tx_transfer(conn, final_cat, final_payee, final_memo, source=source)
             cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO transactions (
@@ -292,7 +320,7 @@ def process_imported_bank_transaction(
             return BankTxOutcome("skipped")
 
     category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
-    tx_is_transfer = 1 if is_transfer_category(conn, category_id) else 0
+    tx_is_transfer = _is_bank_tx_transfer(conn, category_id, clean_payee, clean_memo, source=source)
     cursor = conn.execute(
         """
         INSERT OR IGNORE INTO transactions (

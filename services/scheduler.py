@@ -7,6 +7,8 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from database import is_internal_transfer_label, is_transfer_category
+
 FREQUENCY_LABELS: dict[str, str] = {
     "weekly": "Hebdomadaire",
     "biweekly": "Bimensuel (14 j)",
@@ -94,12 +96,20 @@ def process_due_recurring(
                 break
 
             due_str = due.isoformat()
+            resolved_memo = (
+                rule["memo"]
+                or f"Mensualité ({FREQUENCY_LABELS.get(rule['frequency'], rule['frequency'])})"
+            )
+            tx_is_transfer = 1 if (
+                is_transfer_category(conn, rule["category_id"], payee=rule["payee"], memo=resolved_memo)
+                or is_internal_transfer_label(rule["payee"], resolved_memo)
+            ) else 0
             cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO transactions (
-                    account_id, category_id, recurring_id, date, payee, memo, amount, source, is_reconciled
+                    account_id, category_id, recurring_id, date, payee, memo, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'recurring', 0)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'recurring', 0, ?)
                 """,
                 (
                     rule["account_id"],
@@ -107,8 +117,9 @@ def process_due_recurring(
                     rule["id"],
                     due_str,
                     rule["payee"],
-                    rule["memo"] or f"Mensualité ({FREQUENCY_LABELS.get(rule['frequency'], rule['frequency'])})",
+                    resolved_memo,
                     round(float(rule["amount"]), 2),
+                    tx_is_transfer,
                 ),
             )
             if cursor.rowcount > 0:

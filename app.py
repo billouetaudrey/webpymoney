@@ -27,10 +27,12 @@ from plotly.utils import PlotlyJSONEncoder
 from database import (
     DEFAULT_DB_PATH,
     db_session,
+    detect_cross_account_transfers,
     get_accounts_with_balances,
     get_app_setting,
     get_categories,
     init_db,
+    is_internal_transfer_label,
     is_transfer_category,
     set_app_setting,
 )
@@ -216,7 +218,7 @@ def _load_transactions_df(
         (df["tx_is_transfer"] == 1)
         | (df["source"] == "transfer")
         | (df["category_type"] == "transfer")
-        | df["category_name"].str.lower().str.contains("virement|transfert", na=False)
+        | df["category_name"].str.lower().str.contains("virement|virmt|transfert", na=False)
     )
     df["is_opening_entry"] = (
         df["payee"]
@@ -1786,7 +1788,10 @@ def create_app(db_path: str | None = None) -> Flask:
         signed_amount = raw_amount if tx_sign == "income" else -raw_amount
 
         with db_session(app.config["DATABASE"]) as conn:
-            tx_is_transfer = 1 if is_transfer_category(conn, category_id) else 0
+            tx_is_transfer = 1 if (
+                is_transfer_category(conn, category_id, payee=payee, memo=memo)
+                or is_internal_transfer_label(payee, memo)
+            ) else 0
             conn.execute(
                 """
                 INSERT INTO transactions (
@@ -1796,6 +1801,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 """,
                 (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer),
             )
+            detect_cross_account_transfers(conn)
         flash(f"Opération « {payee} » enregistrée.", "success")
         return _safe_redirect("transactions")
 
@@ -1863,7 +1869,11 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             existing_tx = conn.execute("SELECT source FROM transactions WHERE id = ?", (tx_id,)).fetchone()
             is_src_transfer = bool(existing_tx and existing_tx["source"] == "transfer")
-            tx_is_transfer = 1 if (is_src_transfer or is_transfer_category(conn, category_id)) else 0
+            tx_is_transfer = 1 if (
+                is_src_transfer
+                or is_transfer_category(conn, category_id, payee=payee, memo=memo)
+                or is_internal_transfer_label(payee, memo)
+            ) else 0
             conn.execute(
                 """
                 UPDATE transactions
@@ -1872,6 +1882,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 """,
                 (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer, tx_id),
             )
+            detect_cross_account_transfers(conn)
         flash("Opération mise à jour.", "success")
         return _safe_redirect("transactions")
 

@@ -12,7 +12,12 @@ from typing import Any
 
 import chardet
 
-from database import match_category_by_text
+from database import (
+    detect_cross_account_transfers,
+    is_internal_transfer_label,
+    is_transfer_category,
+    match_category_by_text,
+)
 
 _QIF_ACCOUNT_TYPE_MAP = {
     "bank": "checking",
@@ -568,6 +573,12 @@ def import_qif_file(
                 if cat_id is None and not is_transfer:
                     cat_id = match_category_by_text(conn, payee, final_memo, item_amt)
 
+                tx_is_transfer = 1 if (
+                    is_transfer
+                    or is_transfer_category(conn, cat_id, payee=payee, memo=final_memo)
+                    or is_internal_transfer_label(payee, final_memo)
+                ) else 0
+
                 base_fp = f"{tx_date}|{item_amt:.2f}|{payee}|{final_memo}|{check_num}|{split_tag}"
                 occ_num = seen_fingerprints.get(base_fp, 0) + 1
                 seen_fingerprints[base_fp] = occ_num
@@ -590,7 +601,7 @@ def import_qif_file(
                         fitid,
                         source,
                         is_reconciled,
-                        1 if is_transfer else 0,
+                        tx_is_transfer,
                     ),
                 )
                 if cursor.rowcount > 0:
@@ -598,4 +609,5 @@ def import_qif_file(
                 else:
                     result.skipped_count += 1
 
+    detect_cross_account_transfers(conn)
     return result
