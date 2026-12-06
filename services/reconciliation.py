@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from database import get_accounts_with_balances, match_category_by_text
+from database import get_accounts_with_balances, is_transfer_category, match_category_by_text
 from services.scheduler import advance_due_date, parse_iso_date
 
 
@@ -160,14 +160,15 @@ def process_imported_bank_transaction(
                 return BankTxOutcome("skipped")
 
         category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
+        tx_is_transfer = 1 if is_transfer_category(conn, category_id) else 0
         cursor = conn.execute(
             """
             INSERT OR IGNORE INTO transactions (
-                account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
+                account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled, is_transfer
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
-            (account_id, category_id, tx_date_str, clean_payee, clean_memo, amount, pending_fitid, source),
+            (account_id, category_id, tx_date_str, clean_payee, clean_memo, amount, pending_fitid, source, tx_is_transfer),
         )
         return BankTxOutcome("imported" if cursor.rowcount > 0 else "skipped")
 
@@ -227,11 +228,12 @@ def process_imported_bank_transaction(
             final_memo = clean_memo or (
                 clean_payee if clean_payee != final_payee else (cand["memo"] or "")
             )
+            tx_is_transfer = 1 if (cand["source"] == "transfer" or is_transfer_category(conn, final_cat)) else 0
             conn.execute(
                 """
                 UPDATE transactions
                 SET fitid = ?, date = ?, memo = ?, payee = ?, category_id = ?,
-                    recurring_id = ?, is_reconciled = 1
+                    recurring_id = ?, is_reconciled = 1, is_transfer = ?
                 WHERE id = ?
                 """,
                 (
@@ -241,6 +243,7 @@ def process_imported_bank_transaction(
                     final_payee,
                     final_cat,
                     cand_rec_id,
+                    tx_is_transfer,
                     cand["id"],
                 ),
             )
@@ -261,13 +264,14 @@ def process_imported_bank_transaction(
             ).fetchone()
             link_rec_id = None if conflict else rule["id"]
 
+            tx_is_transfer = 1 if is_transfer_category(conn, final_cat) else 0
             cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO transactions (
                     account_id, category_id, recurring_id, date, payee, memo,
-                    amount, fitid, source, is_reconciled
+                    amount, fitid, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
                     account_id,
@@ -279,6 +283,7 @@ def process_imported_bank_transaction(
                     amount,
                     clean_fitid,
                     source,
+                    tx_is_transfer,
                 ),
             )
             if cursor.rowcount > 0:
@@ -287,12 +292,13 @@ def process_imported_bank_transaction(
             return BankTxOutcome("skipped")
 
     category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
+    tx_is_transfer = 1 if is_transfer_category(conn, category_id) else 0
     cursor = conn.execute(
         """
         INSERT OR IGNORE INTO transactions (
-            account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
+            account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled, is_transfer
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             account_id,
@@ -304,6 +310,7 @@ def process_imported_bank_transaction(
             clean_fitid,
             source,
             default_reconciled,
+            tx_is_transfer,
         ),
     )
     return BankTxOutcome("imported" if cursor.rowcount > 0 else "skipped")

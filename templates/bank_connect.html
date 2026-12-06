@@ -1,29 +1,46 @@
 {% extends "base.html" %}
 {% block title %}Connexion bancaire{% endblock %}
-{% block page_heading %}Synchronisation bancaire automatique (Woob / Crédit Agricole){% endblock %}
+{% block page_heading %}Synchronisation bancaire automatique (Woob Multibanques){% endblock %}
 
 {% block content %}
 <div class="row g-4">
-  <!-- Credentials & Pairing Card -->
+  <!-- Left Column: Add/Edit Bank Connection + Woob Maintenance -->
   <div class="col-lg-5">
-    <div class="card p-3 h-100">
+    <div class="card p-3 mb-4">
       <div class="d-flex justify-content-between align-items-center mb-3">
-        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-key me-2 text-primary"></i>Identifiants Crédit Agricole (module <code>cragr</code>)</h2>
-        {% if backend_status.configured %}
-          <span class="badge text-bg-success">Configuré</span>
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-key me-2 text-primary"></i>Ajouter / modifier une banque</h2>
+        {% if configured_backends %}
+          <span class="badge text-bg-success">{{ configured_backends|length }} connexion(s)</span>
         {% else %}
           <span class="badge text-bg-secondary">Non configuré</span>
         {% endif %}
       </div>
 
       <p class="small text-body-secondary">
-        Les identifiants sont stockés localement dans <code>./woob_data/backends</code> (permissions <code>0600</code>) ou lus depuis votre fichier <code>.env</code>.
+        Les identifiants sont stockés localement dans <code>./woob_data/backends</code> (permissions <code>0600</code>). Chaque banque reçoit une section unique (<code>cragr_1</code>, <code>boursorama_1</code>, etc.).
       </p>
 
-      <form method="post" action="{{ url_for('bank_configure') }}" class="row g-3">
+      <form method="post" action="{{ url_for('bank_configure') }}" id="bankConfigureForm" class="row g-3">
+        <input type="hidden" name="backend_name" id="cfgBackendName" value="">
+
         <div class="col-12">
+          <label class="form-label">Banque (module Woob) *</label>
+          <select name="module_name" id="cfgModuleSelect" class="form-select" required>
+            {% for mod_key, mod_label in bank_catalog %}
+              <option value="{{ mod_key }}">{{ mod_label }} ({{ mod_key }})</option>
+            {% endfor %}
+            <option value="__custom__">Autre module Woob...</option>
+          </select>
+        </div>
+
+        <div class="col-12 d-none" id="cfgCustomModuleWrap">
+          <label class="form-label">Nom exact du module Woob *</label>
+          <input type="text" name="custom_module" id="cfgCustomModuleInput" class="form-control" placeholder="Ex. banquepopulaire, bred, axabanque...">
+        </div>
+
+        <div class="col-12" id="cfgCaWebsiteWrap">
           <label class="form-label">Caisse régionale Crédit Agricole *</label>
-          <select name="website" class="form-select" required>
+          <select name="website" id="cfgWebsiteSelect" class="form-select">
             {% for site_val, site_label in ca_websites %}
               <option value="{{ site_val }}" {% if backend_status.website == site_val %}selected{% endif %}>
                 {{ site_label }}
@@ -31,42 +48,122 @@
             {% endfor %}
           </select>
         </div>
+
         <div class="col-md-6">
-          <label class="form-label">Identifiant (11 chiffres) *</label>
-          <input type="text" name="login" class="form-control" value="{{ backend_status.login }}" placeholder="01234567890" required>
+          <label class="form-label">Identifiant bancaire *</label>
+          <input type="text" name="login" id="cfgLoginInput" class="form-control" placeholder="Ex. 01234567890" required>
         </div>
         <div class="col-md-6">
-          <label class="form-label">Code personnel (6 chiffres) *</label>
-          <input type="password" name="password" class="form-control" placeholder="••••••" autocomplete="new-password" required>
+          <label class="form-label">Code / Mot de passe *</label>
+          <input type="password" name="password" id="cfgPasswordInput" class="form-control" placeholder="••••••" autocomplete="new-password" required>
         </div>
+
         <div class="col-12 d-flex flex-wrap gap-2">
           <button type="submit" class="btn btn-primary btn-sm">
-            <i class="bi bi-save me-1"></i>Enregistrer les identifiants
+            <i class="bi bi-save me-1"></i>Enregistrer la connexion
           </button>
-          <button type="button"
-            class="btn btn-sm js-renew-account-btn {% if woob_needs_renewal %}btn-danger{% else %}btn-warning{% endif %}"
-            {% if not backend_status.configured %}disabled title="Enregistrez d'abord vos identifiants"{% endif %}>
-            <i class="bi bi-shield-lock me-1"></i>Renew Account (SécuriPass)
+          <button type="button" id="cfgResetBtn" class="btn btn-outline-secondary btn-sm d-none">
+            Nouvelle connexion
           </button>
         </div>
       </form>
+    </div>
 
-      <hr class="my-4">
-      <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
-        <div class="small text-body-secondary">
-          <i class="bi bi-terminal me-1"></i>Planification CLI : <code>python sync_bank.py</code>
-        </div>
-        <form method="post" action="{{ url_for('bank_sync') }}">
-          <button type="submit" class="btn btn-sm btn-outline-info" {% if not backend_status.configured %}disabled{% endif %}>
-            <i class="bi bi-arrow-repeat me-1"></i>Synchroniser maintenant
-          </button>
-        </form>
+    <!-- Woob Maintenance Card -->
+    <div class="card p-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-wrench-adjustable me-2 text-warning"></i>Maintenance Woob</h2>
+        <span class="badge text-bg-info tabular-nums" id="woobVersionBadge">Woob v{{ woob_version }}</span>
       </div>
+      <p class="small text-body-secondary mb-3">
+        Met à jour le paquet Python <code>woob</code> (si autorisé) et actualise les parseurs bancaires dans <code>./woob_data</code>.
+        CLI planifiable : <code>python update_woob.py</code>
+      </p>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <button type="button" id="btnUpdateWoob" class="btn btn-sm btn-warning">
+          <span id="woobUpdateSpinner" class="spinner-border spinner-border-sm me-1 d-none" role="status"></span>
+          <i class="bi bi-cloud-download me-1" id="woobUpdateIcon"></i>Mettre à jour Woob
+        </button>
+        <span id="woobUpdateStatus" class="small text-body-secondary"></span>
+      </div>
+      <pre id="woobUpdateLog" class="bg-dark text-light p-3 rounded-3 small mt-3 mb-0 d-none" style="max-height: 260px; overflow-y: auto; white-space: pre-wrap;"></pre>
     </div>
   </div>
 
-  <!-- Discovered Woob Accounts & Linking -->
+  <!-- Right Column: Configured Connections, Discovered Accounts, Sync Status -->
   <div class="col-lg-7">
+    <!-- Configured Bank Connections -->
+    <div class="card p-3 mb-4">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-hdd-network me-2 text-primary"></i>Connexions bancaires configurées</h2>
+        {% if configured_backends %}
+        <form method="post" action="{{ url_for('bank_sync') }}">
+          <button type="submit" class="btn btn-sm btn-outline-info">
+            <i class="bi bi-arrow-repeat me-1"></i>Tout synchroniser
+          </button>
+        </form>
+        {% endif %}
+      </div>
+
+      {% if configured_backends %}
+      <div class="vstack gap-2">
+        {% for b in configured_backends %}
+        <div class="border rounded-3 p-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <span class="fw-semibold">{{ b.bank_label }}</span>
+              <code class="small">[{{ b.backend_name }}]</code>
+              {% if b.needs_renewal %}
+                <span class="badge text-bg-danger">2FA requis</span>
+              {% elif b.min_days_left is not none %}
+                <span class="badge text-bg-success-subtle text-success">DSP2 : {{ b.min_days_left }} j</span>
+              {% endif %}
+            </div>
+            <small class="text-body-secondary d-block">
+              Module <code>{{ b.module }}</code> · Identifiant : <code>{{ b.login }}</code>
+              {% if b.website %} · {{ b.website }}{% endif %}
+              · {{ b.linked_count }} compte(s) lié(s)
+            </small>
+          </div>
+          <div class="d-flex flex-wrap gap-1">
+            <button type="button"
+              class="btn btn-sm js-renew-account-btn {% if b.needs_renewal %}btn-danger{% else %}btn-warning{% endif %}"
+              data-backend-name="{{ b.backend_name }}">
+              <i class="bi bi-shield-lock me-1"></i>Renew Account (2FA)
+            </button>
+            <form method="post" action="{{ url_for('bank_sync') }}" class="d-inline">
+              <input type="hidden" name="backend_name" value="{{ b.backend_name }}">
+              <button type="submit" class="btn btn-sm btn-outline-info">
+                <i class="bi bi-arrow-repeat me-1"></i>Synchroniser
+              </button>
+            </form>
+            <button type="button"
+              class="btn btn-sm btn-outline-secondary js-edit-backend-btn"
+              data-backend-name="{{ b.backend_name }}"
+              data-module="{{ b.module }}"
+              data-website="{{ b.website }}"
+              data-login="{{ b.login }}"
+              title="Modifier les identifiants">
+              <i class="bi bi-pencil"></i>
+            </button>
+            <form method="post" action="{{ url_for('bank_delete_backend', backend_name=b.backend_name) }}" class="d-inline"
+                  onsubmit="return confirm('Supprimer la connexion Woob [{{ b.backend_name }}] ?');">
+              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer cette connexion">
+                <i class="bi bi-trash"></i>
+              </button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="text-center text-body-secondary py-3 small">
+        Aucune banque configurée pour le moment. Utilisez le formulaire à gauche pour ajouter votre première banque.
+      </div>
+      {% endif %}
+    </div>
+
+    <!-- Discovered Woob Accounts & Linking -->
     <div class="card p-3 mb-4">
       <div class="d-flex justify-content-between align-items-center mb-3">
         <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-link-45deg me-2 text-success"></i>Comptes détectés par Woob</h2>
@@ -88,7 +185,12 @@
             {% set linked = linked_by_woob.get(wacc.woob_id) %}
             <tr>
               <td>
-                <div class="fw-medium">{{ wacc.label }}</div>
+                <div class="fw-medium">
+                  {{ wacc.label }}
+                  {% if wacc.backend_name %}
+                    <span class="badge text-bg-secondary ms-1">{{ wacc.backend_name }}</span>
+                  {% endif %}
+                </div>
                 <small class="text-body-secondary"><code>{{ wacc.woob_id }}</code></small>
               </td>
               <td class="text-end fw-semibold tabular-nums text-nowrap">{{ wacc.balance | eur }}</td>
@@ -109,6 +211,7 @@
                     <input type="hidden" name="woob_account_id" value="{{ wacc.woob_id }}">
                     <input type="hidden" name="woob_label" value="{{ wacc.label }}">
                     <input type="hidden" name="woob_number" value="{{ wacc.number }}">
+                    <input type="hidden" name="woob_backend_name" value="{{ wacc.backend_name or '' }}">
                     <select name="account_id" class="form-select form-select-sm" style="max-width: 180px;">
                       <option value="">+ Créer nouveau compte</option>
                       {% for acc in accounts %}
@@ -127,7 +230,7 @@
       {% else %}
       <div class="text-center text-body-secondary py-4">
         <i class="bi bi-shield-check fs-2 d-block mb-2"></i>
-        Enregistrez vos identifiants puis cliquez sur <strong>Renew Account (SécuriPass)</strong> pour découvrir et rattacher vos comptes bancaires.
+        Enregistrez vos identifiants puis cliquez sur <strong>Renew Account (2FA)</strong> pour découvrir et rattacher vos comptes bancaires.
       </div>
       {% endif %}
     </div>
@@ -142,6 +245,7 @@
           <thead>
             <tr class="small text-body-secondary">
               <th>Compte</th>
+              <th>Connexion</th>
               <th>Statut</th>
               <th>Expiration DSP2</th>
               <th>Dernière synchro</th>
@@ -151,9 +255,10 @@
             {% for acc in linked_list %}
             <tr>
               <td class="fw-medium">{{ acc.name }}</td>
+              <td><code>{{ acc.woob_backend_name or 'auto' }}</code></td>
               <td>
                 {% if acc.sync_status == 'expired' %}
-                  <span class="badge text-bg-danger">SécuriPass expiré</span>
+                  <span class="badge text-bg-danger">2FA expiré</span>
                 {% elif acc.sync_status == 'error' %}
                   <span class="badge text-bg-danger">Erreur</span>
                 {% else %}
@@ -185,4 +290,104 @@
     </div>
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const modSelect = document.getElementById("cfgModuleSelect");
+    const customWrap = document.getElementById("cfgCustomModuleWrap");
+    const customInput = document.getElementById("cfgCustomModuleInput");
+    const caWrap = document.getElementById("cfgCaWebsiteWrap");
+    const backendNameInput = document.getElementById("cfgBackendName");
+    const loginInput = document.getElementById("cfgLoginInput");
+    const websiteSelect = document.getElementById("cfgWebsiteSelect");
+    const resetBtn = document.getElementById("cfgResetBtn");
+
+    function syncModuleFields() {
+      const val = modSelect.value;
+      const isCustom = val === "__custom__";
+      const isCa = val === "cragr";
+      customWrap.classList.toggle("d-none", !isCustom);
+      if (customInput) customInput.required = isCustom;
+      caWrap.classList.toggle("d-none", !isCa);
+    }
+    if (modSelect) {
+      modSelect.addEventListener("change", syncModuleFields);
+      syncModuleFields();
+    }
+
+    document.querySelectorAll(".js-edit-backend-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset;
+        backendNameInput.value = d.backendName || "";
+        const optExists = Array.from(modSelect.options).some((o) => o.value === d.module);
+        if (optExists) {
+          modSelect.value = d.module;
+          customInput.value = "";
+        } else {
+          modSelect.value = "__custom__";
+          customInput.value = d.module || "";
+        }
+        syncModuleFields();
+        if (d.website && websiteSelect) websiteSelect.value = d.website;
+        loginInput.value = d.login || "";
+        resetBtn.classList.remove("d-none");
+        document.getElementById("cfgPasswordInput").focus();
+      });
+    });
+
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        backendNameInput.value = "";
+        loginInput.value = "";
+        document.getElementById("cfgPasswordInput").value = "";
+        resetBtn.classList.add("d-none");
+      });
+    }
+
+    // Woob Maintenance Update AJAX handler
+    const btnUpdateWoob = document.getElementById("btnUpdateWoob");
+    const spinner = document.getElementById("woobUpdateSpinner");
+    const icon = document.getElementById("woobUpdateIcon");
+    const statusEl = document.getElementById("woobUpdateStatus");
+    const logEl = document.getElementById("woobUpdateLog");
+    const versionBadge = document.getElementById("woobVersionBadge");
+
+    if (btnUpdateWoob) {
+      btnUpdateWoob.addEventListener("click", async () => {
+        btnUpdateWoob.disabled = true;
+        spinner.classList.remove("d-none");
+        icon.classList.add("d-none");
+        statusEl.textContent = "Mise à jour en cours...";
+        logEl.classList.remove("d-none");
+        logEl.textContent = "Exécution de la mise à jour Woob (pip + dépôts)...";
+
+        try {
+          const resp = await fetch("/bank/woob-update", { method: "POST" });
+          const data = await resp.json();
+          if (data.version && versionBadge) {
+            versionBadge.textContent = `Woob v${data.version}`;
+          }
+          logEl.textContent = data.log || "Aucune sortie.";
+          if (data.ok) {
+            statusEl.textContent = "Mise à jour terminée avec succès.";
+            statusEl.className = "small text-success fw-medium";
+          } else {
+            statusEl.textContent = data.status === "busy" ? "Mise à jour déjà en cours." : "Avertissement / erreur lors de la mise à jour.";
+            statusEl.className = "small text-warning fw-medium";
+          }
+        } catch (err) {
+          logEl.textContent = String(err);
+          statusEl.textContent = "Erreur réseau lors de la mise à jour.";
+          statusEl.className = "small text-danger fw-medium";
+        } finally {
+          btnUpdateWoob.disabled = false;
+          spinner.classList.add("d-none");
+          icon.classList.remove("d-none");
+        }
+      });
+    }
+  });
+</script>
 {% endblock %}

@@ -576,9 +576,9 @@ def import_qif_file(
                 cursor = conn.execute(
                     """
                     INSERT OR IGNORE INTO transactions (
-                        account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled
+                        account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled, is_transfer
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         account_id,
@@ -590,6 +590,7 @@ def import_qif_file(
                         fitid,
                         source,
                         is_reconciled,
+                        1 if is_transfer else 0,
                     ),
                 )
                 if cursor.rowcount > 0:

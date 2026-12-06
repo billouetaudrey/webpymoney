@@ -28,8 +28,11 @@ from database import (
     DEFAULT_DB_PATH,
     db_session,
     get_accounts_with_balances,
+    get_app_setting,
     get_categories,
     init_db,
+    is_transfer_category,
+    set_app_setting,
 )
 from services.ofx_importer import import_ofx_file
 from services.qif_importer import import_qif_file
@@ -153,6 +156,7 @@ def _load_transactions_df(
             t.id,
             t.account_id,
             t.category_id,
+            t.recurring_id,
             t.date,
             t.payee,
             t.memo,
@@ -160,7 +164,9 @@ def _load_transactions_df(
             t.source,
             t.transfer_group_id,
             t.is_reconciled,
+            COALESCE(t.is_transfer, 0) AS tx_is_transfer,
             a.name AS account_name,
+            a.initial_balance AS account_initial_balance,
             COALESCE(c.name, 'Non catégorisé') AS category_name,
             COALESCE(c.type, CASE WHEN t.amount >= 0 THEN 'income' ELSE 'expense' END) AS category_type,
             COALESCE(c.color, '#6c757d') AS category_color
@@ -177,6 +183,7 @@ def _load_transactions_df(
         "id",
         "account_id",
         "category_id",
+        "recurring_id",
         "date",
         "payee",
         "memo",
@@ -184,7 +191,9 @@ def _load_transactions_df(
         "source",
         "transfer_group_id",
         "is_reconciled",
+        "tx_is_transfer",
         "account_name",
+        "account_initial_balance",
         "category_name",
         "category_type",
         "category_color",
@@ -193,13 +202,30 @@ def _load_transactions_df(
         df = pd.DataFrame(columns=columns)
         df["date_dt"] = pd.to_datetime(df["date"])
         df["amount"] = pd.Series(dtype="float64")
+        df["account_initial_balance"] = pd.Series(dtype="float64")
         df["is_transfer"] = pd.Series(dtype="bool")
+        df["is_opening_entry"] = pd.Series(dtype="bool")
+        df["exclude_from_flows"] = pd.Series(dtype="bool")
         return df
 
     df = pd.DataFrame([dict(r) for r in rows], columns=columns)
     df["date_dt"] = pd.to_datetime(df["date"])
     df["amount"] = df["amount"].astype(float)
-    df["is_transfer"] = (df["source"] == "transfer") | (df["category_type"] == "transfer")
+    df["account_initial_balance"] = df["account_initial_balance"].astype(float)
+    df["is_transfer"] = (
+        (df["tx_is_transfer"] == 1)
+        | (df["source"] == "transfer")
+        | (df["category_type"] == "transfer")
+        | df["category_name"].str.lower().str.contains("virement|transfert", na=False)
+    )
+    df["is_opening_entry"] = (
+        df["payee"]
+        .str.strip()
+        .str.lower()
+        .isin({"solde initial", "opening balance", "solde d'ouverture", "initial balance"})
+        & (df["account_initial_balance"].abs() >= 0.005)
+    )
+    df["exclude_from_flows"] = df["is_transfer"] | df["is_opening_entry"]
     return df
 
 
@@ -255,6 +281,7 @@ def _build_annual_chart(
     df_year: pd.DataFrame,
     year: int,
     account_id: int | None,
+    height: int = 350,
 ) -> tuple[str, float, float, float]:
     """Build annual 12-month Income vs Expense chart combining actuals and recurring projections."""
     months = list(range(1, 13))
@@ -265,7 +292,7 @@ def _build_annual_chart(
     expenses_map = {m: 0.0 for m in months}
 
     if not df_year.empty:
-        non_transfer = df_year[~df_year["is_transfer"]].copy()
+        non_transfer = df_year[~df_year["exclude_from_flows"]].copy()
         non_transfer["month"] = non_transfer["date_dt"].dt.month
         for m, val in non_transfer[non_transfer["amount"] > 0].groupby("month")["amount"].sum().items():
             incomes_map[int(m)] += float(val)
@@ -328,7 +355,7 @@ def _build_annual_chart(
         )
     )
     title_suffix = " (réel + mensualités prévues)" if has_projection else ""
-    layout = _base_layout(f"Revenus & Dépenses {year}{title_suffix}", height=350)
+    layout = _base_layout(f"Revenus & Dépenses {year}{title_suffix}", height=height)
     layout["barmode"] = "group"
     layout["yaxis"]["ticksuffix"] = " €"
     fig.update_layout(**layout)
@@ -340,16 +367,20 @@ def _build_annual_chart(
     )
 
 
-def _build_category_donut_chart(df_month: pd.DataFrame, month_label: str) -> str:
+def _build_category_donut_chart(
+    df_month: pd.DataFrame,
+    month_label: str,
+    height: int = 350,
+) -> str:
     """Build monthly expense breakdown donut chart by category."""
     if not df_month.empty:
-        exp_df = df_month[(~df_month["is_transfer"]) & (df_month["amount"] < 0)].copy()
+        exp_df = df_month[(~df_month["exclude_from_flows"]) & (df_month["amount"] < 0)].copy()
     else:
         exp_df = pd.DataFrame()
 
     if exp_df.empty:
         fig = go.Figure()
-        layout = _base_layout(f"Dépenses par catégorie ({month_label})", height=350)
+        layout = _base_layout(f"Dépenses par catégorie ({month_label})", height=height)
         layout["hovermode"] = "closest"
         layout["xaxis"] = {"visible": False}
         layout["yaxis"] = {"visible": False}
@@ -386,7 +417,7 @@ def _build_category_donut_chart(df_month: pd.DataFrame, month_label: str) -> str
             )
         ]
     )
-    layout = _base_layout(f"Dépenses par catégorie ({month_label})", height=350)
+    layout = _base_layout(f"Dépenses par catégorie ({month_label})", height=height)
     layout["hovermode"] = "closest"
     layout["legend"] = {"orientation": "v", "yanchor": "middle", "y": 0.5, "x": 1.02}
     layout["margin"] = {"l": 16, "r": 120, "t": 44, "b": 20}
@@ -401,6 +432,8 @@ def _build_cashflow_forecast_chart(
     forecast_months: int = 12,
     start_date_override: date | None = None,
     end_date_override: date | None = None,
+    height: int = 340,
+    preloaded_df: pd.DataFrame | None = None,
 ) -> tuple[str, str, date, date, float, float]:
     """Build balance evolution & projection chart across any [start, end] date window."""
     today = date.today()
@@ -426,7 +459,7 @@ def _build_cashflow_forecast_chart(
     ]
     starting_initial = sum(float(a["initial_balance"]) for a in relevant_accounts)
 
-    all_df = _load_transactions_df(conn, account_id=account_id)
+    all_df = preloaded_df if preloaded_df is not None else _load_transactions_df(conn, account_id=account_id)
 
     # 1) Historical actual segment: up to min(range_end, today)
     hist_dates: list[str] = []
@@ -538,7 +571,7 @@ def _build_cashflow_forecast_chart(
         )
     layout = _base_layout(
         f"Évolution du solde ({range_start.strftime('%d/%m/%Y')} → {range_end.strftime('%d/%m/%Y')})",
-        height=340,
+        height=height,
     )
     layout["yaxis"]["ticksuffix"] = " €"
     fig.update_layout(**layout)
@@ -588,7 +621,7 @@ def _build_monthly_evolution_summary(
         all_df["ym"] = all_df["date"].str.slice(0, 7)
         for ym, grp in all_df.groupby("ym"):
             net_all_by_ym[ym] = net_all_by_ym.get(ym, 0.0) + float(grp["amount"].sum())
-            non_tr = grp[~grp["is_transfer"]]
+            non_tr = grp[~grp["exclude_from_flows"]]
             inc_by_ym[ym] = inc_by_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] > 0]["amount"].sum())
             exp_by_ym[ym] = exp_by_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] < 0]["amount"].sum().__abs__())
 
@@ -817,6 +850,173 @@ def _build_recurring_projection_chart(upcoming: list[dict[str, Any]]) -> str:
     return _figure_to_json(fig)
 
 
+DEFAULT_DASHBOARD_PREFS: dict[str, Any] = {
+    "show_global_banner": True,
+    "show_account_kpis": True,
+    "show_account_annual_chart": True,
+    "show_account_category_chart": True,
+    "show_account_forecast_chart": True,
+    "show_account_recent_tx": True,
+    "hidden_account_ids": [],
+}
+
+_MONTHLY_FACTOR_BY_FREQ: dict[str, float] = {
+    "weekly": 52.0 / 12.0,
+    "biweekly": 26.0 / 12.0,
+    "monthly": 1.0,
+    "quarterly": 1.0 / 3.0,
+    "yearly": 1.0 / 12.0,
+    "biennial": 1.0 / 24.0,
+}
+
+
+def _load_dashboard_preferences(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Load persisted dashboard preferences from app_settings with safe defaults."""
+    saved = get_app_setting(conn, "dashboard_preferences", {})
+    prefs = dict(DEFAULT_DASHBOARD_PREFS)
+    if isinstance(saved, dict):
+        for bool_key in (
+            "show_global_banner",
+            "show_account_kpis",
+            "show_account_annual_chart",
+            "show_account_category_chart",
+            "show_account_forecast_chart",
+            "show_account_recent_tx",
+        ):
+            if bool_key in saved:
+                prefs[bool_key] = bool(saved[bool_key])
+        raw_hidden = saved.get("hidden_account_ids")
+        if isinstance(raw_hidden, list):
+            prefs["hidden_account_ids"] = [int(x) for x in raw_hidden if str(x).isdigit()]
+    return prefs
+
+
+def compute_min_month_balance(
+    conn: sqlite3.Connection,
+    acc: dict[str, Any],
+    all_acc_df: pd.DataFrame,
+    today: date | None = None,
+) -> tuple[float, str, str]:
+    """Compute day-by-day minimum balance over the current calendar month (actual + recurring)."""
+    ref_today = today or date.today()
+    m_start = date(ref_today.year, ref_today.month, 1)
+    m_end = date(ref_today.year, ref_today.month, calendar.monthrange(ref_today.year, ref_today.month)[1])
+    m_start_iso = m_start.isoformat()
+    m_end_iso = m_end.isoformat()
+
+    initial_bal = float(acc.get("initial_balance") or 0.0)
+    if all_acc_df.empty:
+        prev_bal = initial_bal
+    else:
+        prev_bal = initial_bal + float(all_acc_df[all_acc_df["date"] < m_start_iso]["amount"].sum())
+
+    daily_deltas: dict[date, float] = {}
+    materialized_rec_keys: set[tuple[int, str]] = set()
+
+    if not all_acc_df.empty:
+        in_month = all_acc_df[(all_acc_df["date"] >= m_start_iso) & (all_acc_df["date"] <= m_end_iso)]
+        for _, row in in_month.iterrows():
+            d_dt = date.fromisoformat(str(row["date"])[:10])
+            daily_deltas[d_dt] = daily_deltas.get(d_dt, 0.0) + float(row["amount"])
+            rec_id = row.get("recurring_id")
+            if rec_id is not None and pd.notna(rec_id):
+                materialized_rec_keys.add((int(rec_id), str(row["date"])[:10]))
+
+    upcoming = get_upcoming_occurrences(
+        conn,
+        start_date=max(m_start, ref_today),
+        end_date=m_end,
+        account_id=int(acc["id"]),
+    )
+    for occ in upcoming:
+        occ_key = (int(occ["recurring_id"]), occ["date"])
+        if occ_key in materialized_rec_keys:
+            continue
+        occ_dt = date.fromisoformat(occ["date"])
+        daily_deltas[occ_dt] = daily_deltas.get(occ_dt, 0.0) + float(occ["amount"])
+
+    running = prev_bal
+    min_bal: float | None = None
+    min_dt = m_start
+    cur_dt = m_start
+    while cur_dt <= m_end:
+        running = round(running + daily_deltas.get(cur_dt, 0.0), 2)
+        if min_bal is None or running < min_bal:
+            min_bal = running
+            min_dt = cur_dt
+        cur_dt += timedelta(days=1)
+
+    final_min = round(min_bal if min_bal is not None else prev_bal, 2)
+    status = "success" if final_min > 100.0 else ("warning" if final_min >= 0.0 else "danger")
+    return final_min, min_dt.isoformat(), status
+
+
+def compute_account_savings_capacity(
+    conn: sqlite3.Connection,
+    acc: dict[str, Any],
+    all_acc_df: pd.DataFrame,
+    min_month_balance: float,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Compute structural monthly savings, current-month actual savings, and 12-month projection."""
+    ref_today = today or date.today()
+    cur_ym = f"{ref_today.year:04d}-{ref_today.month:02d}"
+
+    rules = conn.execute(
+        """
+        SELECT r.amount, r.frequency, COALESCE(c.type, '') AS cat_type, COALESCE(c.name, '') AS cat_name
+        FROM recurring_transactions r
+        LEFT JOIN categories c ON c.id = r.category_id
+        WHERE r.account_id = ? AND r.is_active = 1
+        """,
+        (int(acc["id"]),),
+    ).fetchall()
+
+    struct_income = 0.0
+    struct_expense = 0.0
+    for rule in rules:
+        cat_name_low = (rule["cat_name"] or "").lower()
+        if rule["cat_type"] == "transfer" or "virement" in cat_name_low or "transfert" in cat_name_low:
+            continue
+        factor = _MONTHLY_FACTOR_BY_FREQ.get(rule["frequency"], 1.0)
+        monthly_amt = float(rule["amount"]) * factor
+        if monthly_amt >= 0:
+            struct_income += monthly_amt
+        else:
+            struct_expense += abs(monthly_amt)
+
+    struct_income = round(struct_income, 2)
+    struct_expense = round(struct_expense, 2)
+    struct_monthly_savings = round(struct_income - struct_expense, 2)
+    savings_rate = round((struct_monthly_savings / struct_income) * 100.0, 1) if struct_income > 0 else 0.0
+
+    if all_acc_df.empty:
+        actual_income = actual_expense = 0.0
+    else:
+        cur_df = all_acc_df[
+            (all_acc_df["date"].str.startswith(cur_ym))
+            & (all_acc_df["date"] <= ref_today.isoformat())
+            & (~all_acc_df["exclude_from_flows"])
+        ]
+        actual_income = round(float(cur_df[cur_df["amount"] > 0]["amount"].sum()), 2)
+        actual_expense = round(float(cur_df[cur_df["amount"] < 0]["amount"].sum().__abs__()), 2)
+
+    actual_month_savings = round(actual_income - actual_expense, 2)
+    projected_12m_savings = round(struct_monthly_savings * 12.0, 2)
+
+    return {
+        "structural_income": struct_income,
+        "structural_expense": struct_expense,
+        "structural_monthly_savings": struct_monthly_savings,
+        "savings_rate": savings_rate,
+        "actual_month_income": actual_income,
+        "actual_month_expense": actual_expense,
+        "actual_month_savings": actual_month_savings,
+        "security_margin": round(min_month_balance, 2),
+        "projected_12m_savings": projected_12m_savings,
+    }
+
+
 def create_app(db_path: str | None = None) -> Flask:
     """Application factory creating and configuring the WebPyMoney Flask instance."""
     app = Flask(__name__)
@@ -874,7 +1074,28 @@ def create_app(db_path: str | None = None) -> Flask:
             or (a.get("consent_days_left") is not None and a["consent_days_left"] < 10)
             for a in linked_accounts
         )
-        woob_backend_configured = woob_sync.get_backend_config_status().get("configured", False)
+        woob_backends = woob_sync.list_configured_backends()
+        woob_backend_configured = bool(woob_backends)
+        woob_expired_backends: list[dict[str, str]] = []
+        seen_expired: set[str] = set()
+        for acc in linked_accounts:
+            needs = (
+                acc.get("sync_status") in ("expired", "error")
+                or (acc.get("consent_days_left") is not None and acc["consent_days_left"] < 10)
+            )
+            if needs:
+                bname = acc.get("woob_backend_name") or (
+                    woob_backends[0]["backend_name"] if woob_backends else "cragr"
+                )
+                if bname not in seen_expired:
+                    seen_expired.add(bname)
+                    binfo = next((b for b in woob_backends if b["backend_name"] == bname), None)
+                    label = (
+                        binfo["bank_label"]
+                        if binfo
+                        else (acc.get("bank_name") or bname)
+                    )
+                    woob_expired_backends.append({"backend_name": bname, "label": label})
         today = date.today()
         return {
             "nav_accounts": accounts,
@@ -890,6 +1111,8 @@ def create_app(db_path: str | None = None) -> Flask:
             "woob_needs_renewal": woob_needs_renewal,
             "woob_min_days_left": woob_min_days_left,
             "woob_backend_configured": woob_backend_configured,
+            "woob_backends": woob_backends,
+            "woob_expired_backends": woob_expired_backends,
         }
 
     # ------------------------------------------------------------------
@@ -917,22 +1140,25 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=True)
             active_accounts = [a for a in accounts if not a["is_archived"]]
+            dashboard_prefs = _load_dashboard_preferences(conn)
 
             if account_id is not None and not any(a["id"] == account_id for a in active_accounts):
                 account_id = None
 
-            df_year = _load_transactions_df(conn, account_id=account_id, start_date=year_start, end_date=year_end)
+            all_df = _load_transactions_df(conn, account_id=None)
+            df_scoped = all_df if account_id is None else all_df[all_df["account_id"] == account_id]
+            df_year = df_scoped[df_scoped["date"].str.startswith(f"{year:04d}-")].copy() if not df_scoped.empty else df_scoped
             df_month = (
                 df_year[df_year["date"].str.startswith(month_prefix)].copy()
                 if not df_year.empty
                 else df_year
             )
 
-            # Monthly & Annual KPIs (excluding internal transfers)
+            # Monthly & Annual KPIs (excluding internal transfers & duplicate opening balances)
             if df_month.empty:
                 month_income = month_expense = 0.0
             else:
-                non_tr_m = df_month[~df_month["is_transfer"]]
+                non_tr_m = df_month[~df_month["exclude_from_flows"]]
                 month_income = round(float(non_tr_m[non_tr_m["amount"] > 0]["amount"].sum()), 2)
                 month_expense = round(float(non_tr_m[non_tr_m["amount"] < 0]["amount"].sum().__abs__()), 2)
             month_net = round(month_income - month_expense, 2)
@@ -940,7 +1166,7 @@ def create_app(db_path: str | None = None) -> Flask:
             if df_year.empty:
                 year_income = year_expense = 0.0
             else:
-                non_tr_y = df_year[~df_year["is_transfer"]]
+                non_tr_y = df_year[~df_year["exclude_from_flows"]]
                 year_income = round(float(non_tr_y[non_tr_y["amount"] > 0]["amount"].sum()), 2)
                 year_expense = round(float(non_tr_y[non_tr_y["amount"] < 0]["amount"].sum().__abs__()), 2)
             year_net = round(year_income - year_expense, 2)
@@ -985,7 +1211,7 @@ def create_app(db_path: str | None = None) -> Flask:
             )
             upcoming_net = round(sum(o["amount"] for o in upcoming), 2)
 
-            # Build Plotly figures
+            # Build global Plotly figures
             annual_chart_json, year_income, year_expense, year_net = _build_annual_chart(
                 conn, df_year, year, account_id
             )
@@ -1004,8 +1230,91 @@ def create_app(db_path: str | None = None) -> Flask:
                 forecast_months=forecast_months,
                 start_date_override=start_override,
                 end_date_override=end_override,
+                preloaded_df=df_scoped,
             )
             forecast_delta = round(projected_end_balance - forecast_start_balance, 2)
+
+            # Per-account distinct collapsible cards (filtered by preferences unless explicitly selected)
+            hidden_ids = set(dashboard_prefs["hidden_account_ids"])
+            visible_accounts = [
+                a
+                for a in active_accounts
+                if (account_id is not None and a["id"] == account_id)
+                or (account_id is None and a["id"] not in hidden_ids)
+            ]
+            account_cards: list[dict[str, Any]] = []
+            for acc in visible_accounts:
+                acc_id = int(acc["id"])
+                acc_df = all_df[all_df["account_id"] == acc_id] if not all_df.empty else all_df
+                min_bal, min_dt_iso, min_status = compute_min_month_balance(conn, acc, acc_df, today=today)
+                acc_enriched = {
+                    **acc,
+                    "min_month_balance": min_bal,
+                    "min_month_date": min_dt_iso,
+                    "min_month_status": min_status,
+                }
+                acc_df_year = acc_df[acc_df["date"].str.startswith(f"{year:04d}-")].copy() if not acc_df.empty else acc_df
+                acc_df_month = acc_df_year[acc_df_year["date"].str.startswith(month_prefix)].copy() if not acc_df_year.empty else acc_df_year
+
+                acc_annual_json, acc_y_inc, acc_y_exp, acc_y_net = _build_annual_chart(
+                    conn, acc_df_year, year, acc_id, height=250
+                )
+                acc_cat_json = _build_category_donut_chart(acc_df_month, month_label, height=250)
+                acc_fc_json, _, _, _, _, acc_fc_end = _build_cashflow_forecast_chart(
+                    conn,
+                    [acc],
+                    acc_id,
+                    forecast_months=6,
+                    height=250,
+                    preloaded_df=acc_df,
+                )
+
+                if acc_df_month.empty:
+                    acc_m_inc = acc_m_exp = 0.0
+                else:
+                    acc_m_flows = acc_df_month[~acc_df_month["exclude_from_flows"]]
+                    acc_m_inc = round(float(acc_m_flows[acc_m_flows["amount"] > 0]["amount"].sum()), 2)
+                    acc_m_exp = round(float(acc_m_flows[acc_m_flows["amount"] < 0]["amount"].sum().__abs__()), 2)
+
+                acc_recent_rows = conn.execute(
+                    """
+                    SELECT
+                        t.*,
+                        COALESCE(c.name, 'Non catégorisé') AS category_name,
+                        COALESCE(c.color, '#6c757d') AS category_color,
+                        COALESCE(c.icon, 'bi-tag') AS category_icon
+                    FROM transactions t
+                    LEFT JOIN categories c ON c.id = t.category_id
+                    WHERE t.account_id = ?
+                    ORDER BY t.date DESC, t.id DESC
+                    LIMIT 5
+                    """,
+                    (acc_id,),
+                ).fetchall()
+
+                savings_data = (
+                    compute_account_savings_capacity(conn, acc, acc_df, min_bal, today=today)
+                    if acc.get("show_savings_capacity")
+                    else None
+                )
+
+                account_cards.append(
+                    {
+                        "acc": acc_enriched,
+                        "savings": savings_data,
+                        "month_income": acc_m_inc,
+                        "month_expense": acc_m_exp,
+                        "month_net": round(acc_m_inc - acc_m_exp, 2),
+                        "year_income": acc_y_inc,
+                        "year_expense": acc_y_exp,
+                        "year_net": acc_y_net,
+                        "projected_6m_balance": acc_fc_end,
+                        "annual_chart_json": acc_annual_json,
+                        "category_chart_json": acc_cat_json,
+                        "forecast_chart_json": acc_fc_json,
+                        "recent_transactions": [dict(r) for r in acc_recent_rows],
+                    }
+                )
 
             # Year choices from transaction history + current + next 3 years
             year_rows = conn.execute(
@@ -1021,6 +1330,8 @@ def create_app(db_path: str | None = None) -> Flask:
             "dashboard.html",
             accounts=accounts,
             active_accounts=active_accounts,
+            account_cards=account_cards,
+            dashboard_prefs=dashboard_prefs,
             selected_account_id=account_id,
             selected_year=year,
             selected_month=month,
@@ -1050,6 +1361,43 @@ def create_app(db_path: str | None = None) -> Flask:
             category_chart_json=category_chart_json,
             cashflow_chart_json=cashflow_chart_json,
         )
+
+    @app.route("/dashboard/preferences", methods=["POST"])
+    def save_dashboard_preferences():
+        with db_session(app.config["DATABASE"]) as conn:
+            active_accounts = get_accounts_with_balances(conn, include_archived=False)
+            active_ids = [int(a["id"]) for a in active_accounts]
+
+            if request.is_json and request.json is not None:
+                payload = request.json
+                prefs = {
+                    "show_global_banner": bool(payload.get("show_global_banner", True)),
+                    "show_account_kpis": bool(payload.get("show_account_kpis", True)),
+                    "show_account_annual_chart": bool(payload.get("show_account_annual_chart", True)),
+                    "show_account_category_chart": bool(payload.get("show_account_category_chart", True)),
+                    "show_account_forecast_chart": bool(payload.get("show_account_forecast_chart", True)),
+                    "show_account_recent_tx": bool(payload.get("show_account_recent_tx", True)),
+                    "hidden_account_ids": [
+                        int(x) for x in (payload.get("hidden_account_ids") or []) if str(x).isdigit()
+                    ],
+                }
+                set_app_setting(conn, "dashboard_preferences", prefs)
+                return jsonify({"ok": True, "preferences": prefs})
+
+            visible_raw = request.form.getlist("visible_account_ids")
+            visible_set = {int(x) for x in visible_raw if str(x).isdigit()}
+            prefs = {
+                "show_global_banner": "show_global_banner" in request.form,
+                "show_account_kpis": "show_account_kpis" in request.form,
+                "show_account_annual_chart": "show_account_annual_chart" in request.form,
+                "show_account_category_chart": "show_account_category_chart" in request.form,
+                "show_account_forecast_chart": "show_account_forecast_chart" in request.form,
+                "show_account_recent_tx": "show_account_recent_tx" in request.form,
+                "hidden_account_ids": [aid for aid in active_ids if aid not in visible_set],
+            }
+            set_app_setting(conn, "dashboard_preferences", prefs)
+        flash("Préférences d'affichage du tableau de bord enregistrées.", "success")
+        return _safe_redirect("dashboard")
 
     @app.route("/evolution")
     def evolution():
@@ -1167,14 +1515,18 @@ def create_app(db_path: str | None = None) -> Flask:
         currency = (request.form.get("currency") or "EUR").strip().upper()[:5] or "EUR"
         initial_balance = _safe_float(request.form.get("initial_balance"), 0.0)
         color = (request.form.get("color") or "#0d6efd").strip()
+        show_savings_capacity = 1 if request.form.get("show_savings_capacity") else 0
 
         with db_session(app.config["DATABASE"]) as conn:
             conn.execute(
                 """
-                INSERT INTO accounts (name, bank_name, account_number, account_type, currency, initial_balance, color)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO accounts (
+                    name, bank_name, account_number, account_type, currency,
+                    initial_balance, color, show_savings_capacity
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (name, bank_name, account_number, account_type, currency, initial_balance, color),
+                (name, bank_name, account_number, account_type, currency, initial_balance, color, show_savings_capacity),
             )
         flash(f"Compte « {name} » créé avec succès.", "success")
         return _safe_redirect("dashboard")
@@ -1202,7 +1554,10 @@ def create_app(db_path: str | None = None) -> Flask:
 
         with db_session(app.config["DATABASE"]) as conn:
             existing = conn.execute(
-                "SELECT name, bank_name, account_number, account_type, initial_balance, color FROM accounts WHERE id = ?",
+                """
+                SELECT name, bank_name, account_number, account_type, initial_balance, color, show_savings_capacity
+                FROM accounts WHERE id = ?
+                """,
                 (account_id,),
             ).fetchone()
             if not existing:
@@ -1236,13 +1591,29 @@ def create_app(db_path: str | None = None) -> Flask:
                 if "color" in request.form
                 else existing["color"]
             )
+            # Only overwrite show_savings_capacity when the full edit modal is submitted
+            if "edit_modal_submitted" in request.form or "account_type" in request.form:
+                show_savings_capacity = 1 if request.form.get("show_savings_capacity") else 0
+            else:
+                show_savings_capacity = int(existing["show_savings_capacity"] or 0)
+
             conn.execute(
                 """
                 UPDATE accounts
-                SET name = ?, bank_name = ?, account_number = ?, account_type = ?, initial_balance = ?, color = ?
+                SET name = ?, bank_name = ?, account_number = ?, account_type = ?,
+                    initial_balance = ?, color = ?, show_savings_capacity = ?
                 WHERE id = ?
                 """,
-                (name, bank_name, account_number, account_type, initial_balance, color, account_id),
+                (
+                    name,
+                    bank_name,
+                    account_number,
+                    account_type,
+                    initial_balance,
+                    color,
+                    show_savings_capacity,
+                    account_id,
+                ),
             )
             _propagate_account_rename(conn, old_name, name)
         flash(f"Compte renommé / mis à jour : « {name} ».", "success")
@@ -1366,10 +1737,12 @@ def create_app(db_path: str | None = None) -> Flask:
             ).fetchall()
             recent_imports = [dict(r) for r in imports]
 
-        # Summarize filtered results with Pandas
+        # Summarize filtered results with Pandas (excluding internal transfers & opening entries)
         if tx_list:
             df = pd.DataFrame(tx_list)
-            non_transfer = df[(df["source"] != "transfer") & (df["category_type"] != "transfer")]
+            tx_is_tr = df["is_transfer"].fillna(0).astype(int) == 1 if "is_transfer" in df.columns else False
+            cat_is_tr = df["category_name"].str.lower().str.contains("virement|transfert", na=False)
+            non_transfer = df[(df["source"] != "transfer") & (df["category_type"] != "transfer") & (~tx_is_tr) & (~cat_is_tr)]
             filtered_income = round(float(non_transfer[non_transfer["amount"] > 0]["amount"].sum()), 2)
             filtered_expense = round(float(non_transfer[non_transfer["amount"] < 0]["amount"].sum().__abs__()), 2)
         else:
@@ -1413,14 +1786,15 @@ def create_app(db_path: str | None = None) -> Flask:
         signed_amount = raw_amount if tx_sign == "income" else -raw_amount
 
         with db_session(app.config["DATABASE"]) as conn:
+            tx_is_transfer = 1 if is_transfer_category(conn, category_id) else 0
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    account_id, category_id, date, payee, memo, amount, source, is_reconciled
+                    account_id, category_id, date, payee, memo, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)
+                VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?)
                 """,
-                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled),
+                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer),
             )
         flash(f"Opération « {payee} » enregistrée.", "success")
         return _safe_redirect("transactions")
@@ -1451,18 +1825,18 @@ def create_app(db_path: str | None = None) -> Flask:
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled
+                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1, 1)
                 """,
                 (from_account_id, cat_id, group_id, tx_date, f"Virement vers {dst['name']}", memo, -amount),
             )
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled
+                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1, 1)
                 """,
                 (to_account_id, cat_id, group_id, tx_date, f"Virement depuis {src['name']}", memo, amount),
             )
@@ -1487,13 +1861,16 @@ def create_app(db_path: str | None = None) -> Flask:
         signed_amount = raw_amount if tx_sign == "income" else -raw_amount
 
         with db_session(app.config["DATABASE"]) as conn:
+            existing_tx = conn.execute("SELECT source FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            is_src_transfer = bool(existing_tx and existing_tx["source"] == "transfer")
+            tx_is_transfer = 1 if (is_src_transfer or is_transfer_category(conn, category_id)) else 0
             conn.execute(
                 """
                 UPDATE transactions
-                SET account_id = ?, category_id = ?, date = ?, payee = ?, memo = ?, amount = ?, is_reconciled = ?
+                SET account_id = ?, category_id = ?, date = ?, payee = ?, memo = ?, amount = ?, is_reconciled = ?, is_transfer = ?
                 WHERE id = ?
                 """,
-                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_id),
+                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer, tx_id),
             )
         flash("Opération mise à jour.", "success")
         return _safe_redirect("transactions")
@@ -1673,11 +2050,13 @@ def create_app(db_path: str | None = None) -> Flask:
     # ------------------------------------------------------------------
     @app.route("/bank-connect")
     def bank_connect():
+        configured_backends = woob_sync.list_configured_backends()
         backend_status = woob_sync.get_backend_config_status()
         discovered = woob_sync.load_discovered_accounts()
         renewal_state = woob_sync.renewal_manager.get_status()
         if renewal_state.get("accounts_found"):
-            discovered = renewal_state["accounts_found"]
+            renewed_b = {a.get("backend_name") for a in renewal_state["accounts_found"]}
+            discovered = [a for a in discovered if a.get("backend_name") not in renewed_b] + renewal_state["accounts_found"]
 
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=False)
@@ -1687,38 +2066,84 @@ def create_app(db_path: str | None = None) -> Flask:
             for a in accounts
             if a.get("woob_account_id")
         }
+
+        for binfo in configured_backends:
+            bname = binfo["backend_name"]
+            b_linked = [
+                a for a in accounts
+                if a.get("woob_backend_name") == bname
+                or (not a.get("woob_backend_name") and a.get("woob_account_id") and len(configured_backends) == 1)
+            ]
+            binfo["linked_count"] = len(b_linked)
+            binfo["needs_renewal"] = any(
+                a.get("sync_status") in ("expired", "error")
+                or (a.get("consent_days_left") is not None and a["consent_days_left"] < 10)
+                for a in b_linked
+            )
+            days_vals = [a["consent_days_left"] for a in b_linked if a.get("consent_days_left") is not None]
+            binfo["min_days_left"] = min(days_vals) if days_vals else None
+
         return render_template(
             "bank_connect.html",
             ca_websites=woob_sync.CA_REGIONAL_WEBSITES,
+            bank_catalog=woob_sync.FRENCH_BANK_CATALOG,
+            configured_backends=configured_backends,
             backend_status=backend_status,
             discovered_accounts=discovered,
             accounts=accounts,
             linked_by_woob=linked_by_woob,
             renewal_state=renewal_state,
+            woob_version=woob_sync.get_woob_version(),
         )
 
     @app.route("/bank/configure", methods=["POST"])
     def bank_configure():
+        module_choice = (request.form.get("module_name") or "cragr").strip()
+        custom_module = (request.form.get("custom_module") or "").strip()
+        module_name = custom_module if module_choice == "__custom__" and custom_module else module_choice
+        backend_name = (request.form.get("backend_name") or "").strip() or None
         website = (request.form.get("website") or "").strip()
         login = (request.form.get("login") or "").strip()
         password = (request.form.get("password") or "").strip()
 
         try:
-            woob_sync.configure_cragr_backend(website, login, password)
+            saved_name = woob_sync.configure_bank_backend(
+                module_name=module_name,
+                login=login,
+                password=password,
+                website=website,
+                backend_name=backend_name,
+            )
+            label = woob_sync.BANK_LABELS.get(module_name, module_name.upper())
             flash(
-                "Identifiants Crédit Agricole enregistrés dans ./woob_data/backends (permissions 0600). "
-                "Cliquez sur « Renew Account » pour effectuer l'appairage SécuriPass.",
+                f"Connexion « {label} » ([{saved_name}]) enregistrée dans ./woob_data/backends (permissions 0600). "
+                "Cliquez sur « Renew Account » pour effectuer l'appairage 2FA.",
                 "success",
             )
         except Exception as exc:
             flash(f"Erreur de configuration bancaire : {exc}", "danger")
         return redirect(url_for("bank_connect"))
 
+    @app.route("/bank/backend/<backend_name>/delete", methods=["POST"])
+    def bank_delete_backend(backend_name: str):
+        removed = woob_sync.remove_bank_backend(backend_name)
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute(
+                "UPDATE accounts SET woob_backend_name = NULL WHERE woob_backend_name = ?",
+                (backend_name,),
+            )
+        if removed:
+            flash(f"Connexion Woob [{backend_name}] supprimée (les comptes et opérations WebPyMoney sont conservés).", "info")
+        else:
+            flash(f"Connexion [{backend_name}] introuvable.", "warning")
+        return redirect(url_for("bank_connect"))
+
     @app.route("/bank/link", methods=["POST"])
     def bank_link():
         woob_id = (request.form.get("woob_account_id") or "").strip()
-        woob_label = (request.form.get("woob_label") or "").strip() or "Compte Crédit Agricole"
+        woob_label = (request.form.get("woob_label") or "").strip() or "Compte bancaire"
         woob_number = (request.form.get("woob_number") or "").strip()
+        woob_backend_name = (request.form.get("woob_backend_name") or "").strip() or None
         target_account_id = _safe_int(request.form.get("account_id"))
         create_new = request.form.get("create_new") == "1"
 
@@ -1726,12 +2151,16 @@ def create_app(db_path: str | None = None) -> Flask:
             flash("Identifiant Woob manquant.", "danger")
             return redirect(url_for("bank_connect"))
 
+        inferred_bank_name = "Banque"
+        if woob_backend_name:
+            mod_prefix = woob_backend_name.split("_", 1)[0]
+            inferred_bank_name = woob_sync.BANK_LABELS.get(mod_prefix, mod_prefix.upper())
+
         expiry_iso = (date.today() + timedelta(days=90)).isoformat()
         try:
             with db_session(app.config["DATABASE"]) as conn:
-                # Detach if previously linked elsewhere
                 conn.execute(
-                    "UPDATE accounts SET woob_account_id = NULL WHERE woob_account_id = ?",
+                    "UPDATE accounts SET woob_account_id = NULL, woob_backend_name = NULL WHERE woob_account_id = ?",
                     (woob_id,),
                 )
                 if create_new or not target_account_id:
@@ -1739,30 +2168,31 @@ def create_app(db_path: str | None = None) -> Flask:
                         """
                         INSERT INTO accounts (
                             name, bank_name, account_number, account_type, currency,
-                            initial_balance, color, woob_account_id, consent_expires_at, sync_status
+                            initial_balance, color, woob_account_id, woob_backend_name, consent_expires_at, sync_status
                         )
-                        VALUES (?, 'Crédit Agricole', ?, 'checking', 'EUR', 0.0, '#198754', ?, ?, 'ok')
+                        VALUES (?, ?, ?, 'checking', 'EUR', 0.0, '#198754', ?, ?, ?, 'ok')
                         """,
-                        (woob_label, woob_number, woob_id, expiry_iso),
+                        (woob_label, inferred_bank_name, woob_number, woob_id, woob_backend_name, expiry_iso),
                     )
                     linked_name = woob_label
                     linked_id = cursor.lastrowid
                 else:
                     row = conn.execute("SELECT name FROM accounts WHERE id = ?", (target_account_id,)).fetchone()
                     if not row:
-                        flash("Compte PyMoney introuvable.", "danger")
+                        flash("Compte WebPyMoney introuvable.", "danger")
                         return redirect(url_for("bank_connect"))
                     conn.execute(
                         """
                         UPDATE accounts
                         SET woob_account_id = ?,
+                            woob_backend_name = COALESCE(?, woob_backend_name),
                             account_number = CASE WHEN account_number = '' THEN ? ELSE account_number END,
                             consent_expires_at = COALESCE(consent_expires_at, ?),
                             sync_status = 'ok',
                             sync_error = NULL
                         WHERE id = ?
                         """,
-                        (woob_id, woob_number, expiry_iso, target_account_id),
+                        (woob_id, woob_backend_name, woob_number, expiry_iso, target_account_id),
                     )
                     linked_name = row["name"]
                     linked_id = target_account_id
@@ -1779,8 +2209,8 @@ def create_app(db_path: str | None = None) -> Flask:
                 conn.execute(
                     """
                     UPDATE accounts
-                    SET woob_account_id = NULL, consent_expires_at = NULL, last_synced_at = NULL,
-                        sync_status = 'ok', sync_error = NULL
+                    SET woob_account_id = NULL, woob_backend_name = NULL, consent_expires_at = NULL,
+                        last_synced_at = NULL, sync_status = 'ok', sync_error = NULL
                     WHERE id = ?
                     """,
                     (account_id,),
@@ -1790,13 +2220,15 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.route("/bank/sync", methods=["POST"])
     def bank_sync():
-        result = woob_sync.sync_all_accounts(app.config["DATABASE"])
+        backend_name = (request.form.get("backend_name") or "").strip() or None
+        result = woob_sync.sync_all_accounts(app.config["DATABASE"], backend_name=backend_name)
         if result.status == "ok":
             is_changed = result.imported_count > 0 or result.reconciled_count > 0
             flash(result.message, "success" if is_changed else "info")
         elif result.status == "expired":
+            exp_note = f" ({', '.join(result.expired_backends)})" if result.expired_backends else ""
             flash(
-                f"Authentification forte DSP2 / SécuriPass requise : {result.message} "
+                f"Authentification forte DSP2 / SécuriPass requise{exp_note} : {result.message} "
                 "Cliquez sur « Renew Account » pour renouveler l'accès.",
                 "warning",
             )
@@ -1807,16 +2239,27 @@ def create_app(db_path: str | None = None) -> Flask:
     @app.route("/bank/renew", methods=["POST"])
     def bank_renew():
         run_update = True
+        backend_name: str | None = None
         if request.is_json and request.json is not None:
             run_update = bool(request.json.get("run_update", True))
-        elif "run_update" in request.form:
-            run_update = request.form.get("run_update") not in ("0", "false", "False")
+            backend_name = (request.json.get("backend_name") or "").strip() or None
+        else:
+            if "run_update" in request.form:
+                run_update = request.form.get("run_update") not in ("0", "false", "False")
+            backend_name = (request.form.get("backend_name") or "").strip() or None
 
         status = woob_sync.renewal_manager.start_renewal(
             db_path=app.config["DATABASE"],
             run_update=run_update,
+            backend_name=backend_name,
         )
         return jsonify(status), 202
+
+    @app.route("/bank/woob-update", methods=["POST"])
+    def bank_woob_update():
+        result = woob_sync.run_woob_maintenance_update(run_pip_upgrade=True)
+        http_code = 409 if result.get("status") == "busy" else 200
+        return jsonify(result), http_code
 
     @app.route("/bank/renew/status")
     def bank_renew_status():

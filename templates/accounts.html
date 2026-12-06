@@ -119,6 +119,7 @@
               data-type="{{ acc.account_type }}"
               data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
               data-color="{{ acc.color }}"
+              data-savings="{{ acc.show_savings_capacity or 0 }}"
               title="Modifier tous les détails (banque, type, couleur...)">
               <i class="bi bi-sliders"></i>
             </button>

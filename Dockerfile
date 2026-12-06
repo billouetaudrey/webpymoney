@@ -13,7 +13,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py database.py sync_bank.py exemple_mensualites.csv ./
+COPY app.py database.py sync_bank.py update_woob.py exemple_mensualites.csv ./
 COPY services/ ./services/
 COPY templates/ ./templates/
 

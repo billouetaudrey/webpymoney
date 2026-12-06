@@ -3,9 +3,9 @@
 {% block page_heading %}Tableau de bord financier{% endblock %}
 
 {% block content %}
-<!-- Filters bar -->
-<form method="get" action="{{ url_for('dashboard') }}" class="card p-3 mb-4">
-  <div class="row g-2 align-items-end">
+<!-- Filters & Top Action Bar -->
+<div class="card p-3 mb-4">
+  <form method="get" action="{{ url_for('dashboard') }}" class="row g-2 align-items-end mb-3">
     <div class="col-md-3">
       <label class="form-label small text-body-secondary mb-1">Compte affiché</label>
       <select name="account_id" class="form-select form-select-sm" onchange="this.form.submit()">
@@ -46,10 +46,44 @@
         <i class="bi bi-calendar-check me-1"></i>Aujourd'hui
       </a>
     </div>
-  </div>
-</form>
+  </form>
 
-<!-- KPI Cards -->
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top">
+    <div class="d-flex flex-wrap gap-2">
+      <button type="button" id="toggleAllAccountsBtn" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-arrows-collapse me-1"></i><span>Tout plier</span>
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#modalDashboardPrefs">
+        <i class="bi bi-sliders2 me-1"></i>Personnaliser
+      </button>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      <form method="post" action="{{ url_for('bank_sync') }}" class="d-inline">
+        <button type="submit" class="btn btn-sm btn-outline-info" title="Synchroniser toutes les banques configurées via Woob">
+          <i class="bi bi-arrow-repeat me-1"></i>Synchroniser
+        </button>
+      </form>
+      <button type="button"
+        class="btn btn-sm js-renew-account-btn {% if woob_needs_renewal %}btn-danger{% else %}btn-outline-warning{% endif %}"
+        {% if woob_expired_backends|length == 1 %}data-backend-name="{{ woob_expired_backends[0].backend_name }}"{% endif %}
+        title="Renouveler la connexion bancaire DSP2 / SécuriPass (90 jours)">
+        <i class="bi bi-shield-lock me-1"></i>Renew Account
+        {% if woob_expired_backends %}
+          ({{ woob_expired_backends | map(attribute='label') | join(', ') }})
+        {% endif %}
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+        <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (.qif)
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
+        <i class="bi bi-plus-lg me-1"></i>Ajouter un compte
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Global KPI Banner -->
+{% if dashboard_prefs.show_global_banner %}
 <div class="row g-3 mb-4">
   <div class="col-sm-6 col-xl-3">
     <div class="card p-3 h-100">
@@ -75,6 +109,7 @@
           <div class="small text-body-secondary">Revenus ({{ month_label }})</div>
           <div class="fs-4 fw-bold tabular-nums text-success mt-1">+{{ month_income | eur }}</div>
           <div class="small text-body-secondary mt-1">Année {{ selected_year }} : {{ year_income | eur }}</div>
+          <small class="text-body-secondary fst-italic d-block">(hors virements internes)</small>
         </div>
         <span class="kpi-icon bg-success-subtle text-success"><i class="bi bi-graph-up-arrow"></i></span>
       </div>
@@ -88,6 +123,7 @@
           <div class="small text-body-secondary">Dépenses ({{ month_label }})</div>
           <div class="fs-4 fw-bold tabular-nums text-danger mt-1">-{{ month_expense | eur }}</div>
           <div class="small text-body-secondary mt-1">Année {{ selected_year }} : {{ year_expense | eur }}</div>
+          <small class="text-body-secondary fst-italic d-block">(hors virements internes)</small>
         </div>
         <span class="kpi-icon bg-danger-subtle text-danger"><i class="bi bi-graph-down-arrow"></i></span>
       </div>
@@ -103,124 +139,102 @@
             {{ month_net | eur(true) }}
           </div>
           <div class="small text-body-secondary mt-1">Année {{ selected_year }} : {{ year_net | eur(true) }}</div>
+          <small class="text-body-secondary fst-italic d-block">(hors virements internes)</small>
         </div>
         <span class="kpi-icon bg-info-subtle text-info"><i class="bi bi-piggy-bank"></i></span>
       </div>
     </div>
   </div>
 </div>
+{% endif %}
 
-<!-- Accounts Carousel / Grid -->
-<div class="card p-3 mb-4">
-  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-    <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bank me-2 text-primary"></i>Comptes bancaires</h2>
-    <div class="d-flex flex-wrap gap-2">
-      <form method="post" action="{{ url_for('bank_sync') }}" class="d-inline">
-        <button type="submit" class="btn btn-sm btn-outline-info" title="Synchroniser les comptes liés via Woob">
-          <i class="bi bi-arrow-repeat me-1"></i>Synchroniser
-        </button>
-      </form>
-      <button type="button"
-        class="btn btn-sm js-renew-account-btn {% if woob_needs_renewal %}btn-danger{% else %}btn-outline-warning{% endif %}"
-        title="Renouveler la connexion bancaire DSP2 / SécuriPass (90 jours)">
-        <i class="bi bi-shield-lock me-1"></i>Renew Account
-      </button>
-      <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
-        <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (.qif)
-      </button>
-      <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
-        <i class="bi bi-plus-lg me-1"></i>Ajouter un compte
-      </button>
-    </div>
+<!-- Distinct Collapsible Per-Account Cards -->
+<div class="mb-4">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <h2 class="h6 mb-0 fw-semibold">
+      <i class="bi bi-bank me-2 text-primary"></i>Vue détaillée par compte ({{ account_cards|length }})
+    </h2>
+    {% if active_accounts|length > account_cards|length %}
+      <small class="text-body-secondary">
+        {{ active_accounts|length - account_cards|length }} compte(s) masqué(s) dans Personnaliser
+      </small>
+    {% endif %}
   </div>
-  <div class="row g-3">
-    {% for acc in accounts %}
-    <div class="col-md-6 col-xl-4">
-      <div class="border rounded-3 p-3 h-100 {% if acc.is_archived %}opacity-50{% endif %} {% if selected_account_id == acc.id %}border-primary border-2{% endif %}">
-        <div class="d-flex justify-content-between align-items-start mb-2">
-          <div class="d-flex align-items-center gap-2">
-            <span class="account-dot" style="background-color: {{ acc.color }};"></span>
+
+  {% for item in account_cards %}
+  {% set acc = item.acc %}
+  <div class="card mb-3 overflow-hidden" style="border-left: 5px solid {{ acc.color }};">
+    <!-- Always-visible clickable header -->
+    <div class="card-header bg-transparent border-0 p-3"
+         role="button"
+         tabindex="0"
+         data-bs-toggle="collapse"
+         data-bs-target="#accCollapse-{{ acc.id }}"
+         aria-expanded="true"
+         aria-controls="accCollapse-{{ acc.id }}">
+      <div class="row g-3 align-items-center">
+        <div class="col-lg-4">
+          <div class="d-flex align-items-start gap-2">
+            <i class="bi bi-chevron-down collapse-chevron text-body-secondary mt-1"></i>
             <div>
-              <div class="fw-semibold">{{ acc.name }} {% if acc.is_archived %}<span class="badge text-bg-secondary">Archivé</span>{% endif %}</div>
-              <small class="text-body-secondary">
+              <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="account-dot" style="background-color: {{ acc.color }};"></span>
+                <span class="fw-bold fs-6">{{ acc.name }}</span>
+                {% if acc.woob_account_id %}
+                  {% if acc.sync_status == 'expired' %}
+                    <span class="badge text-bg-danger" title="{{ acc.sync_error or 'SécuriPass expiré' }}">SécuriPass expiré</span>
+                  {% elif acc.sync_status == 'error' %}
+                    <span class="badge text-bg-danger" title="{{ acc.sync_error or 'Erreur synchro' }}">Erreur synchro</span>
+                  {% elif acc.consent_days_left is not none %}
+                    <span class="badge {% if acc.consent_days_left < 10 %}text-bg-warning{% else %}text-bg-success-subtle text-success{% endif %}">
+                      DSP2 : {{ acc.consent_days_left }} j
+                    </span>
+                  {% endif %}
+                {% endif %}
+              </div>
+              <small class="text-body-secondary d-block">
                 {{ acc.bank_name or account_type_labels.get(acc.account_type, acc.account_type) }}
                 {% if acc.account_number %}· ••{{ acc.account_number[-4:] }}{% endif %}
+                {% if acc.last_synced_at %} · Synchro {{ acc.last_synced_at[:16].replace('T', ' ') }}{% endif %}
               </small>
             </div>
           </div>
-          <div class="dropdown">
-            <button class="btn btn-sm btn-link text-body-secondary p-0" data-bs-toggle="dropdown" aria-label="Options du compte">
-              <i class="bi bi-three-dots-vertical"></i>
-            </button>
-            <ul class="dropdown-menu dropdown-menu-end">
-              <li>
-                <a class="dropdown-item" href="{{ url_for('transactions', account_id=acc.id) }}">
-                  <i class="bi bi-list-ul me-2"></i>Voir les opérations
-                </a>
-              </li>
-              <li>
-                <button type="button" class="dropdown-item edit-account-btn"
-                  data-bs-toggle="modal" data-bs-target="#modalEditAccount"
-                  data-id="{{ acc.id }}"
-                  data-name="{{ acc.name }}"
-                  data-bank="{{ acc.bank_name }}"
-                  data-number="{{ acc.account_number }}"
-                  data-type="{{ acc.account_type }}"
-                  data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
-                  data-color="{{ acc.color }}">
-                  <i class="bi bi-pencil me-2"></i>Renommer / Modifier
-                </button>
-              </li>
-              <li>
-                <form method="post" action="{{ url_for('toggle_archive_account', account_id=acc.id) }}">
-                  <button type="submit" class="dropdown-item">
-                    <i class="bi bi-archive me-2"></i>{% if acc.is_archived %}Réactiver{% else %}Archiver{% endif %}
-                  </button>
-                </form>
-              </li>
-              <li><hr class="dropdown-divider"></li>
-              <li>
-                <form method="post" action="{{ url_for('delete_account', account_id=acc.id) }}" onsubmit="return confirm('Supprimer ce compte et toutes ses opérations ?');">
-                  <button type="submit" class="dropdown-item text-danger">
-                    <i class="bi bi-trash me-2"></i>Supprimer
-                  </button>
-                </form>
-              </li>
-            </ul>
+        </div>
+
+        <div class="col-sm-6 col-lg-3">
+          <div class="small text-body-secondary">Solde actuel</div>
+          <div class="fs-4 fw-bold tabular-nums lh-sm {% if acc.current_balance >= 0 %}text-success{% else %}text-danger{% endif %}">
+            {{ acc.current_balance | eur }}
+          </div>
+          <small class="text-body-secondary tabular-nums d-block">
+            Pointé : {{ acc.reconciled_balance | eur }}
+            {% if acc.future_amount %} · <span class="text-info">À venir : {{ acc.future_amount | eur(true) }}</span>{% endif %}
+          </small>
+        </div>
+
+        <div class="col-sm-6 col-lg-3">
+          <div class="rounded-3 p-2 border {% if acc.min_month_status == 'success' %}bg-success-subtle border-success-subtle{% elif acc.min_month_status == 'warning' %}bg-warning-subtle border-warning-subtle{% else %}bg-danger-subtle border-danger-subtle{% endif %}">
+            <div class="small text-body-secondary lh-1 mb-1">Solde minimum du mois</div>
+            <div class="d-flex align-items-baseline justify-content-between gap-2 flex-wrap">
+              <span class="fw-bold tabular-nums {% if acc.min_month_status == 'success' %}text-success{% elif acc.min_month_status == 'warning' %}text-warning-emphasis{% else %}text-danger{% endif %}">
+                {{ acc.min_month_balance | eur }}
+              </span>
+              <span class="badge text-bg-{{ acc.min_month_status }} tabular-nums">
+                le {{ acc.min_month_date | date_fr }}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div class="d-flex justify-content-between align-items-end mt-3">
-          <div>
-            <div class="fs-5 fw-bold tabular-nums {% if acc.current_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
-              {{ acc.current_balance | eur }}
-            </div>
-            <small class="text-body-secondary tabular-nums d-block">Pointé : {{ acc.reconciled_balance | eur }}</small>
-            {% if acc.future_amount %}
-              <small class="text-info tabular-nums d-block">À venir : {{ acc.future_amount | eur(true) }}</small>
-            {% endif %}
-            {% if acc.woob_account_id %}
-              <div class="mt-1 d-flex flex-wrap align-items-center gap-1">
-                {% if acc.sync_status == 'expired' %}
-                  <span class="badge text-bg-danger" title="{{ acc.sync_error or 'SécuriPass expiré' }}">SécuriPass expiré</span>
-                {% elif acc.sync_status == 'error' %}
-                  <span class="badge text-bg-danger" title="{{ acc.sync_error or 'Erreur de synchro' }}">Erreur synchro</span>
-                {% elif acc.consent_days_left is not none %}
-                  <span class="badge {% if acc.consent_days_left < 10 %}text-bg-warning{% else %}text-bg-success-subtle text-success{% endif %}">
-                    DSP2 : {{ acc.consent_days_left }} j
-                  </span>
-                {% endif %}
-                {% if acc.last_synced_at %}
-                  <small class="text-body-secondary">Synchro : {{ acc.last_synced_at[:16].replace('T', ' ') }}</small>
-                {% endif %}
-              </div>
-            {% endif %}
-          </div>
-          <div class="d-flex align-items-center gap-1">
-            <a href="{{ url_for('dashboard', account_id=acc.id, year=selected_year, month=selected_month) }}" class="btn btn-sm btn-outline-secondary">
-              Filtrer
+        <div class="col-lg-2 text-lg-end" onclick="event.stopPropagation();">
+          <div class="btn-group btn-group-sm" role="group">
+            <a href="{{ url_for('transactions', account_id=acc.id) }}" class="btn btn-outline-secondary" title="Voir les opérations">
+              <i class="bi bi-list-ul"></i>
             </a>
-            <button type="button" class="btn btn-sm btn-outline-primary edit-account-btn"
+            <a href="{{ url_for('dashboard', account_id=acc.id, year=selected_year, month=selected_month) }}" class="btn btn-outline-secondary" title="Filtrer sur ce compte">
+              <i class="bi bi-funnel"></i>
+            </a>
+            <button type="button" class="btn btn-outline-primary edit-account-btn"
               data-bs-toggle="modal" data-bs-target="#modalEditAccount"
               data-id="{{ acc.id }}"
               data-name="{{ acc.name }}"
@@ -229,38 +243,176 @@
               data-type="{{ acc.account_type }}"
               data-initial="{{ '%.2f'|format(acc.initial_balance) }}"
               data-color="{{ acc.color }}"
-              title="Renommer / Modifier ce compte">
+              data-savings="{{ acc.show_savings_capacity or 0 }}"
+              title="Modifier ce compte">
               <i class="bi bi-pencil"></i>
             </button>
-            <form method="post" action="{{ url_for('delete_account', account_id=acc.id) }}" class="d-inline" onsubmit="return confirm('Supprimer définitivement le compte « {{ acc.name }} » et toutes ses opérations ?');">
-              <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer ce compte">
-                <i class="bi bi-trash"></i>
-              </button>
-            </form>
           </div>
         </div>
       </div>
     </div>
-    {% else %}
-    <div class="col-12">
-      <div class="text-center text-body-secondary py-4 border rounded-3">
-        <i class="bi bi-bank fs-2 d-block mb-2"></i>
-        <p class="mb-3">Aucun compte bancaire configuré.</p>
-        <div class="d-flex justify-content-center gap-2 flex-wrap">
-          <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
-            <i class="bi bi-box-arrow-in-down me-1"></i>Importer un compte Money (.qif)
-          </button>
-          <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
-            <i class="bi bi-plus-lg me-1"></i>Créer un compte
-          </button>
+
+    <!-- Collapsible Account Details -->
+    <div id="accCollapse-{{ acc.id }}" class="collapse show account-collapse" data-account-id="{{ acc.id }}">
+      <div class="card-body border-top pt-3">
+        {% if item.savings %}
+        <!-- Savings Capacity Block -->
+        <div class="card bg-body-tertiary border-0 p-3 mb-3">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <h3 class="h6 mb-0 fw-semibold">
+              <i class="bi bi-piggy-bank me-2 text-success"></i>Capacité d'épargne
+            </h3>
+            <span class="badge text-bg-primary tabular-nums">
+              Taux d'épargne structurel : {{ '%.1f'|format(item.savings.savings_rate) }} %
+            </span>
+          </div>
+          <div class="row g-3">
+            <div class="col-md-4">
+              <div class="small text-body-secondary">Capacité mensuelle structurelle (mensualités)</div>
+              <div class="fs-5 fw-bold tabular-nums {% if item.savings.structural_monthly_savings >= 0 %}text-success{% else %}text-danger{% endif %}">
+                {{ item.savings.structural_monthly_savings | eur(true) }} / mois
+              </div>
+              <small class="text-body-secondary tabular-nums">
+                Revenus {{ item.savings.structural_income | eur }} − Charges {{ item.savings.structural_expense | eur }}
+              </small>
+            </div>
+            <div class="col-md-4">
+              <div class="small text-body-secondary">Épargne dégagée ce mois (hors virements)</div>
+              <div class="fs-5 fw-bold tabular-nums {% if item.savings.actual_month_savings >= 0 %}text-success{% else %}text-danger{% endif %}">
+                {{ item.savings.actual_month_savings | eur(true) }}
+              </div>
+              <small class="text-body-secondary tabular-nums">
+                Marge avant découvert (solde min) : <strong>{{ item.savings.security_margin | eur }}</strong>
+              </small>
+            </div>
+            <div class="col-md-4">
+              <div class="small text-body-secondary">Projection d'épargne sur 12 mois</div>
+              <div class="fs-5 fw-bold tabular-nums {% if item.savings.projected_12m_savings >= 0 %}text-primary{% else %}text-danger{% endif %}">
+                {{ item.savings.projected_12m_savings | eur(true) }}
+              </div>
+              <small class="text-body-secondary">Basée sur les revenus et charges récurrents actifs</small>
+            </div>
+          </div>
         </div>
+        {% endif %}
+
+        {% if dashboard_prefs.show_account_kpis %}
+        <!-- Mini-KPIs -->
+        <div class="row g-2 mb-3">
+          <div class="col-6 col-md-3">
+            <div class="border rounded-3 p-2 bg-body-tertiary">
+              <small class="text-body-secondary d-block">Revenus {{ selected_year }} <span class="fst-italic">(hors vir.)</span></small>
+              <strong class="text-success tabular-nums">+{{ item.year_income | eur }}</strong>
+            </div>
+          </div>
+          <div class="col-6 col-md-3">
+            <div class="border rounded-3 p-2 bg-body-tertiary">
+              <small class="text-body-secondary d-block">Dépenses {{ selected_year }} <span class="fst-italic">(hors vir.)</span></small>
+              <strong class="text-danger tabular-nums">-{{ item.year_expense | eur }}</strong>
+            </div>
+          </div>
+          <div class="col-6 col-md-3">
+            <div class="border rounded-3 p-2 bg-body-tertiary">
+              <small class="text-body-secondary d-block">Net {{ selected_year }}</small>
+              <strong class="tabular-nums {% if item.year_net >= 0 %}text-success{% else %}text-danger{% endif %}">{{ item.year_net | eur(true) }}</strong>
+            </div>
+          </div>
+          <div class="col-6 col-md-3">
+            <div class="border rounded-3 p-2 bg-body-tertiary">
+              <small class="text-body-secondary d-block">Solde projeté à 6 mois</small>
+              <strong class="tabular-nums {% if item.projected_6m_balance >= 0 %}text-primary{% else %}text-danger{% endif %}">{{ item.projected_6m_balance | eur }}</strong>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if dashboard_prefs.show_account_annual_chart or dashboard_prefs.show_account_category_chart or dashboard_prefs.show_account_forecast_chart %}
+        <!-- Per-Account Charts -->
+        <div class="row g-3 mb-3">
+          {% if dashboard_prefs.show_account_annual_chart %}
+          <div class="col-lg-4">
+            <div class="border rounded-3 p-2 h-100">
+              <div id="accAnnualChart-{{ acc.id }}" class="js-account-chart" style="min-height: 250px;"></div>
+            </div>
+          </div>
+          {% endif %}
+          {% if dashboard_prefs.show_account_category_chart %}
+          <div class="col-lg-4">
+            <div class="border rounded-3 p-2 h-100">
+              <div id="accCategoryChart-{{ acc.id }}" class="js-account-chart" style="min-height: 250px;"></div>
+            </div>
+          </div>
+          {% endif %}
+          {% if dashboard_prefs.show_account_forecast_chart %}
+          <div class="col-lg-4">
+            <div class="border rounded-3 p-2 h-100">
+              <div id="accForecastChart-{{ acc.id }}" class="js-account-chart" style="min-height: 250px;"></div>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if dashboard_prefs.show_account_recent_tx %}
+        <!-- 5 Recent Operations on this Account -->
+        <div>
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="small fw-semibold text-body-secondary">5 dernières opérations</span>
+            <a href="{{ url_for('transactions', account_id=acc.id) }}" class="small text-decoration-none">Tout afficher →</a>
+          </div>
+          {% if item.recent_transactions %}
+          <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0 small">
+              <tbody>
+                {% for tx in item.recent_transactions %}
+                <tr>
+                  <td class="text-body-secondary tabular-nums" style="width:95px;">{{ tx.date | date_fr }}</td>
+                  <td class="fw-medium">{{ tx.payee }}</td>
+                  <td>
+                    <span class="badge rounded-pill" style="background-color: {{ tx.category_color }}22; color: {{ tx.category_color }};">
+                      <i class="bi {{ tx.category_icon }} me-1"></i>{{ tx.category_name }}
+                    </span>
+                  </td>
+                  <td class="text-end fw-semibold tabular-nums {% if tx.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
+                    {{ tx.amount | eur(true) }}
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% else %}
+          <div class="small text-body-secondary fst-italic">Aucune opération enregistrée sur ce compte.</div>
+          {% endif %}
+        </div>
+        {% endif %}
       </div>
     </div>
-    {% endfor %}
   </div>
+  {% else %}
+  <div class="card p-4 text-center text-body-secondary">
+    <i class="bi bi-bank fs-2 d-block mb-2"></i>
+    {% if active_accounts %}
+      <p class="mb-2">Tous vos comptes sont actuellement masqués par vos préférences d'affichage.</p>
+      <button type="button" class="btn btn-sm btn-outline-primary mx-auto" data-bs-toggle="modal" data-bs-target="#modalDashboardPrefs">
+        <i class="bi bi-sliders2 me-1"></i>Configurer les comptes visibles
+      </button>
+    {% else %}
+      <p class="mb-3">Aucun compte bancaire configuré.</p>
+      <div class="d-flex justify-content-center gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
+          <i class="bi bi-box-arrow-in-down me-1"></i>Importer un compte Money (.qif)
+        </button>
+        <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#modalNewAccount">
+          <i class="bi bi-plus-lg me-1"></i>Créer un compte
+        </button>
+      </div>
+    {% endif %}
+  </div>
+  {% endfor %}
 </div>
 
-<!-- Main Charts Row -->
+<!-- Main Global Charts Row -->
 <div class="row g-3 mb-4">
   <div class="col-lg-8">
     <div class="card p-3 h-100">
@@ -431,6 +583,80 @@
   </div>
 </div>
 
+<!-- Modal: Dashboard Customization Preferences -->
+<div class="modal fade" id="modalDashboardPrefs" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('save_dashboard_preferences') }}">
+      <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-sliders2 me-2 text-primary"></i>Personnaliser le tableau de bord</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary mb-3">
+          Ces préférences sont enregistrées sur le serveur (<code>app_settings</code>) et synchronisées entre votre ordinateur et votre smartphone.
+        </p>
+
+        <h6 class="small text-uppercase fw-semibold text-body-secondary mb-2">Bandeau global</h6>
+        <div class="form-check form-switch mb-3">
+          <input class="form-check-input" type="checkbox" name="show_global_banner" id="prefGlobalBanner"
+            {% if dashboard_prefs.show_global_banner %}checked{% endif %}>
+          <label class="form-check-label" for="prefGlobalBanner">
+            Afficher le bandeau KPI global (Patrimoine net, Revenus, Dépenses)
+          </label>
+        </div>
+
+        <h6 class="small text-uppercase fw-semibold text-body-secondary mb-2">Blocs à l'intérieur des cartes de comptes</h6>
+        <div class="vstack gap-2 mb-3">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="show_account_kpis" id="prefAccKpis"
+              {% if dashboard_prefs.show_account_kpis %}checked{% endif %}>
+            <label class="form-check-label" for="prefAccKpis">Mini-KPIs annuels &amp; projection 6 mois</label>
+          </div>
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="show_account_annual_chart" id="prefAccAnnual"
+              {% if dashboard_prefs.show_account_annual_chart %}checked{% endif %}>
+            <label class="form-check-label" for="prefAccAnnual">Graphique Revenus vs Dépenses</label>
+          </div>
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="show_account_category_chart" id="prefAccCat"
+              {% if dashboard_prefs.show_account_category_chart %}checked{% endif %}>
+            <label class="form-check-label" for="prefAccCat">Graphique Dépenses par catégorie (Donut)</label>
+          </div>
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="show_account_forecast_chart" id="prefAccForecast"
+              {% if dashboard_prefs.show_account_forecast_chart %}checked{% endif %}>
+            <label class="form-check-label" for="prefAccForecast">Graphique Évolution &amp; projection 6 mois</label>
+          </div>
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="show_account_recent_tx" id="prefAccTx"
+              {% if dashboard_prefs.show_account_recent_tx %}checked{% endif %}>
+            <label class="form-check-label" for="prefAccTx">5 dernières opérations</label>
+          </div>
+        </div>
+
+        <h6 class="small text-uppercase fw-semibold text-body-secondary mb-2">Comptes visibles sur le tableau de bord</h6>
+        <div class="vstack gap-1 border rounded-3 p-2 bg-body-tertiary" style="max-height: 200px; overflow-y: auto;">
+          {% for acc in active_accounts %}
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="visible_account_ids" value="{{ acc.id }}"
+              id="prefAccVis-{{ acc.id }}"
+              {% if acc.id not in dashboard_prefs.hidden_account_ids %}checked{% endif %}>
+            <label class="form-check-label d-flex justify-content-between" for="prefAccVis-{{ acc.id }}">
+              <span><span class="account-dot me-2" style="background-color: {{ acc.color }};"></span>{{ acc.name }}</span>
+              <small class="text-body-secondary tabular-nums">{{ acc.current_balance | eur }}</small>
+            </label>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -439,6 +665,93 @@
     renderPyMoneyChart("annualChart", {{ annual_chart_json | safe }});
     renderPyMoneyChart("categoryChart", {{ category_chart_json | safe }});
     renderPyMoneyChart("cashflowChart", {{ cashflow_chart_json | safe }});
+
+    {% for item in account_cards %}
+      {% if dashboard_prefs.show_account_annual_chart %}
+        renderPyMoneyChart("accAnnualChart-{{ item.acc.id }}", {{ item.annual_chart_json | safe }});
+      {% endif %}
+      {% if dashboard_prefs.show_account_category_chart %}
+        renderPyMoneyChart("accCategoryChart-{{ item.acc.id }}", {{ item.category_chart_json | safe }});
+      {% endif %}
+      {% if dashboard_prefs.show_account_forecast_chart %}
+        renderPyMoneyChart("accForecastChart-{{ item.acc.id }}", {{ item.forecast_chart_json | safe }});
+      {% endif %}
+    {% endfor %}
+
+    // Persistent collapse state per account + Plotly resize on expand
+    const STORAGE_KEY = "pymoney_collapsed_accounts";
+    function readCollapsedSet() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        return new Set(Array.isArray(raw) ? raw.map(String) : []);
+      } catch (e) {
+        return new Set();
+      }
+    }
+    function writeCollapsedSet(setObj) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(setObj)));
+    }
+
+    const collapsedIds = readCollapsedSet();
+    const collapseEls = Array.from(document.querySelectorAll(".account-collapse"));
+    const toggleAllBtn = document.getElementById("toggleAllAccountsBtn");
+
+    function updateToggleAllLabel() {
+      if (!toggleAllBtn || collapseEls.length === 0) return;
+      const anyOpen = collapseEls.some((el) => el.classList.contains("show"));
+      const icon = toggleAllBtn.querySelector("i");
+      const label = toggleAllBtn.querySelector("span");
+      if (anyOpen) {
+        icon.className = "bi bi-arrows-collapse me-1";
+        label.textContent = "Tout plier";
+      } else {
+        icon.className = "bi bi-arrows-expand me-1";
+        label.textContent = "Tout déplier";
+      }
+    }
+
+    collapseEls.forEach((el) => {
+      const accId = String(el.dataset.accountId);
+      const trigger = document.querySelector(`[data-bs-target="#${el.id}"]`);
+      if (collapsedIds.has(accId)) {
+        el.classList.remove("show");
+        if (trigger) trigger.setAttribute("aria-expanded", "false");
+      }
+
+      el.addEventListener("shown.bs.collapse", () => {
+        const cur = readCollapsedSet();
+        cur.delete(accId);
+        writeCollapsedSet(cur);
+        el.querySelectorAll(".js-account-chart").forEach((chartEl) => {
+          if (window.Plotly && chartEl.data) {
+            Plotly.Plots.resize(chartEl);
+          }
+        });
+        updateToggleAllLabel();
+      });
+
+      el.addEventListener("hidden.bs.collapse", () => {
+        const cur = readCollapsedSet();
+        cur.add(accId);
+        writeCollapsedSet(cur);
+        updateToggleAllLabel();
+      });
+    });
+    updateToggleAllLabel();
+
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener("click", () => {
+        const anyOpen = collapseEls.some((el) => el.classList.contains("show"));
+        collapseEls.forEach((el) => {
+          const inst = bootstrap.Collapse.getOrCreateInstance(el, { toggle: false });
+          if (anyOpen) {
+            inst.hide();
+          } else {
+            inst.show();
+          }
+        });
+      });
+    }
 
     const customBtn = document.getElementById("btnCustomDatePreset");
     const startInput = document.getElementById("forecastStartInput");

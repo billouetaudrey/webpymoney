@@ -83,6 +83,13 @@
       align-items: center;
       justify-content: center;
     }
+    .collapse-chevron {
+      transition: transform 0.2s ease;
+      display: inline-block;
+    }
+    [aria-expanded="false"] .collapse-chevron {
+      transform: rotate(-90deg);
+    }
   </style>
   {% block head_extra %}{% endblock %}
 </head>
@@ -327,6 +334,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body row g-3">
+        <input type="hidden" name="edit_modal_submitted" value="1">
         <div class="col-12">
           <label class="form-label">Nom du compte *</label>
           <input type="text" name="name" class="form-control" placeholder="Ex. Compte Joint, Livret A..." required>
@@ -354,6 +362,14 @@
         <div class="col-md-2">
           <label class="form-label">Couleur</label>
           <input type="color" name="color" class="form-control form-control-color w-100" value="#0d6efd">
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="show_savings_capacity" id="newAccSavings">
+            <label class="form-check-label" for="newAccSavings">
+              Afficher la capacité d'épargne sur le tableau de bord
+            </label>
+          </div>
         </div>
       </div>
       <div class="modal-footer">
@@ -483,6 +499,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body row g-3">
+        <input type="hidden" name="edit_modal_submitted" value="1">
         <div class="col-12">
           <div class="alert alert-info small mb-0">
             <i class="bi bi-info-circle me-1"></i>
@@ -527,6 +544,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body row g-3">
+        <input type="hidden" name="edit_modal_submitted" value="1">
         <div class="col-12">
           <div class="alert alert-success small mb-0">
             <i class="bi bi-info-circle me-1"></i>
@@ -596,6 +614,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body row g-3">
+        <input type="hidden" name="edit_modal_submitted" value="1">
         <div class="col-12">
           <label class="form-label">Nom du compte *</label>
           <input type="text" name="name" id="editAccName" class="form-control" required>
@@ -623,6 +642,14 @@
         <div class="col-md-2">
           <label class="form-label">Couleur</label>
           <input type="color" name="color" id="editAccColor" class="form-control form-control-color w-100">
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="show_savings_capacity" id="editAccSavings">
+            <label class="form-check-label" for="editAccSavings">
+              Afficher la capacité d'épargne sur le tableau de bord
+            </label>
+          </div>
         </div>
       </div>
       <div class="modal-footer justify-content-between">
@@ -788,6 +815,8 @@
         document.getElementById("editAccType").value = d.type || "checking";
         document.getElementById("editAccInitial").value = d.initial || "0.00";
         document.getElementById("editAccColor").value = d.color || "#0d6efd";
+        const savEl = document.getElementById("editAccSavings");
+        if (savEl) savEl.checked = d.savings === "1";
       });
     });
 
@@ -889,14 +918,20 @@
     document.querySelectorAll(".js-renew-account-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (!renewModalEl) return;
+        const backendName = (btn.dataset.backendName || "").trim();
         const modal = bootstrap.Modal.getOrCreateInstance(renewModalEl);
         modal.show();
-        renderRenewStatus({ state: "updating_modules", message: "Lancement du renouvellement Woob..." });
+        renderRenewStatus({
+          state: "updating_modules",
+          message: backendName
+            ? `Lancement du renouvellement Woob (${backendName})...`
+            : "Lancement du renouvellement Woob..."
+        });
         try {
           const resp = await fetch("/bank/renew", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ run_update: true })
+            body: JSON.stringify({ run_update: true, backend_name: backendName || null })
           });
           if (resp.ok) {
             renderRenewStatus(await resp.json());

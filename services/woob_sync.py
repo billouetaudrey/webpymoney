@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import json
 import os
+import re
 import sqlite3
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -76,6 +80,23 @@ CA_REGIONAL_WEBSITES: list[tuple[str, str]] = [
     ("www.ca-valdefrance.fr", "Val de France (www.ca-valdefrance.fr)"),
 ]
 
+FRENCH_BANK_CATALOG: list[tuple[str, str]] = [
+    ("cragr", "Crédit Agricole"),
+    ("boursorama", "BoursoBank"),
+    ("bp", "La Banque Postale"),
+    ("caissedepargne", "Caisse d'Épargne"),
+    ("creditmutuel", "Crédit Mutuel"),
+    ("cic", "CIC"),
+    ("bnporibas", "BNP Paribas"),
+    ("societegenerale", "Société Générale"),
+    ("fortuneo", "Fortuneo"),
+    ("lcl", "LCL"),
+    ("hellobank", "Hello Bank"),
+]
+BANK_LABELS: dict[str, str] = dict(FRENCH_BANK_CATALOG)
+
+_woob_update_lock = threading.Lock()
+
 _AUTH_EXCEPTIONS = (
     AppValidation,
     DecoupledValidation,
@@ -101,6 +122,7 @@ class WoobSyncResult:
     discovered_accounts: list[dict[str, Any]] = field(default_factory=list)
     message: str = ""
     min_consent_days_left: int | None = None
+    expired_backends: list[str] = field(default_factory=list)
 
 
 def _format_sync_summary(
@@ -145,11 +167,21 @@ def _discovered_cache_path() -> str:
     return os.path.join(get_woob_workdir(), "discovered_accounts.json")
 
 
-def save_discovered_accounts(accounts: list[dict[str, Any]]) -> None:
-    """Persist last discovered Woob accounts to ./woob_data/discovered_accounts.json."""
+def save_discovered_accounts(
+    accounts: list[dict[str, Any]],
+    replace_backends: set[str] | None = None,
+) -> None:
+    """Persist discovered Woob accounts to ./woob_data/discovered_accounts.json, merging across backends."""
     path = _discovered_cache_path()
+    merged: list[dict[str, Any]] = []
+    if replace_backends is not None:
+        existing = load_discovered_accounts()
+        for item in existing:
+            if item.get("backend_name") not in replace_backends:
+                merged.append(item)
+    merged.extend(accounts)
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(accounts, fh, ensure_ascii=False, indent=2)
+        json.dump(merged, fh, ensure_ascii=False, indent=2)
 
 
 def load_discovered_accounts() -> list[dict[str, Any]]:
@@ -177,48 +209,114 @@ def _normalize_cragr_website(website: str) -> str:
     return (website or "").strip()
 
 
+def _next_backend_name(cfg: BackendsConfig, module_name: str) -> str:
+    """Generate the next unique backend section name (e.g., cragr_1, boursorama_1)."""
+    existing = {bname for bname, _, _ in cfg.iter_backends()}
+    idx = 1
+    while f"{module_name}_{idx}" in existing:
+        idx += 1
+    return f"{module_name}_{idx}"
+
+
+def configure_bank_backend(
+    module_name: str,
+    login: str,
+    password: str,
+    website: str = "",
+    backend_name: str | None = None,
+) -> str:
+    """Configure or update any French bank backend in ./woob_data/backends (0600)."""
+    mod_clean = re.sub(r"[^a-zA-Z0-9_]", "", (module_name or "").strip().lower())
+    login_clean = (login or "").strip()
+    password_clean = (password or "").strip()
+    if not mod_clean:
+        raise ValueError("Nom du module Woob requis (ex. cragr, boursorama, bp...).")
+    if not login_clean or not password_clean:
+        raise ValueError("Identifiant et mot de passe / code personnel requis.")
+
+    params: dict[str, str] = {
+        "login": login_clean,
+        "password": password_clean,
+    }
+    if mod_clean == "cragr":
+        website_clean = _normalize_cragr_website(website)
+        if not website_clean:
+            raise ValueError("Caisse régionale Crédit Agricole requise.")
+        params["website"] = website_clean
+    elif (website or "").strip():
+        params["website"] = website.strip()
+
+    backends_path = _backends_file_path()
+    cfg = BackendsConfig(backends_path)
+    target_name = re.sub(r"[^a-zA-Z0-9_-]", "", (backend_name or "").strip())
+    if not target_name:
+        target_name = _next_backend_name(cfg, mod_clean)
+
+    try:
+        cfg.remove_backend(target_name)
+    except Exception:
+        pass
+
+    cfg.add_backend(target_name, mod_clean, params)
+    if os.path.exists(backends_path):
+        os.chmod(backends_path, 0o600)
+    return target_name
+
+
 def configure_cragr_backend(
     website: str,
     login: str,
     password: str,
     backend_name: str = "cragr",
-) -> None:
+) -> str:
     """Configure or update the Crédit Agricole (cragr) backend in ./woob_data/backends (0600)."""
-    website_clean = _normalize_cragr_website(website)
-    login_clean = (login or "").strip()
-    password_clean = (password or "").strip()
-    if not website_clean or not login_clean or not password_clean:
-        raise ValueError("Caisse régionale, identifiant (11 chiffres) et code personnel requis.")
+    return configure_bank_backend(
+        module_name="cragr",
+        login=login,
+        password=password,
+        website=website,
+        backend_name=backend_name,
+    )
 
+
+def remove_bank_backend(backend_name: str) -> bool:
+    """Delete a configured backend section from ./woob_data/backends."""
     backends_path = _backends_file_path()
+    if not os.path.exists(backends_path):
+        return False
     cfg = BackendsConfig(backends_path)
-    try:
-        cfg.remove_backend(backend_name)
-    except Exception:
-        pass
-
-    try:
-        cfg.add_backend(
-            backend_name,
-            "cragr",
-            {
-                "website": website_clean,
-                "login": login_clean,
-                "password": password_clean,
-            },
-        )
-    except BackendAlreadyExists:
-        cfg.edit_backend(
-            backend_name,
-            {
-                "website": website_clean,
-                "login": login_clean,
-                "password": password_clean,
-            },
-        )
-
-    if os.path.exists(backends_path):
+    removed = cfg.remove_backend(backend_name)
+    if removed and os.path.exists(backends_path):
         os.chmod(backends_path, 0o600)
+    discovered = [a for a in load_discovered_accounts() if a.get("backend_name") != backend_name]
+    save_discovered_accounts(discovered, replace_backends=None)
+    return removed
+
+
+def list_configured_backends() -> list[dict[str, Any]]:
+    """List all configured bank backends without exposing passwords."""
+    ensure_backend_from_env()
+    backends_path = _backends_file_path()
+    if not os.path.exists(backends_path):
+        return []
+    try:
+        cfg = BackendsConfig(backends_path)
+        items = list(cfg.iter_backends())
+    except PermissionError:
+        return []
+
+    res: list[dict[str, Any]] = []
+    for bname, mod_name, params in items:
+        res.append(
+            {
+                "backend_name": bname,
+                "module": mod_name,
+                "bank_label": BANK_LABELS.get(mod_name, mod_name.upper()),
+                "website": params.get("website", ""),
+                "login": params.get("login", ""),
+            }
+        )
+    return res
 
 
 def ensure_backend_from_env() -> bool:
@@ -257,46 +355,159 @@ def ensure_backend_from_env() -> bool:
 
 
 def get_backend_config_status() -> dict[str, Any]:
-    """Return non-sensitive metadata about the configured Woob backend."""
-    ensure_backend_from_env()
-    backends_path = _backends_file_path()
-    if not os.path.exists(backends_path):
-        return {
-            "configured": False,
-            "module": "cragr",
-            "website": CA_REGIONAL_WEBSITES[0][0],
-            "login": "",
-        }
-    try:
-        cfg = BackendsConfig(backends_path)
-        backends = list(cfg.iter_backends())
-    except PermissionError:
-        backends = []
+    """Return non-sensitive metadata about configured Woob bank backends."""
+    backends = list_configured_backends()
     if not backends:
         return {
             "configured": False,
+            "count": 0,
+            "backends": [],
+            "backend_name": "",
             "module": "cragr",
             "website": CA_REGIONAL_WEBSITES[0][0],
             "login": "",
         }
-    bname, mod_name, params = backends[0]
+    first = backends[0]
     return {
         "configured": True,
-        "backend_name": bname,
-        "module": mod_name,
-        "website": params.get("website", ""),
-        "login": params.get("login", ""),
+        "count": len(backends),
+        "backends": backends,
+        "backend_name": first["backend_name"],
+        "module": first["module"],
+        "website": first["website"],
+        "login": first["login"],
     }
 
 
-def update_woob_modules(woob: Woob | None = None) -> None:
+def update_woob_modules(
+    woob: Woob | None = None,
+    modules: list[str] | set[str] | None = None,
+) -> list[str]:
     """Update Woob repository definitions and install/refresh configured bank modules."""
     client = woob or create_woob_client()
     client.update()
-    # Also ensure 'cragr' module is installed even before first backend creation if needed
-    minfo = client.repositories.get_module_info("cragr")
-    if minfo and not minfo.is_installed():
-        client.repositories.install(minfo)
+    target_mods: set[str] = {b["module"] for b in list_configured_backends() if b.get("module")}
+    if modules:
+        target_mods.update(m for m in modules if m)
+    if not target_mods:
+        target_mods.add("cragr")
+
+    installed: list[str] = []
+    for mod_name in sorted(target_mods):
+        minfo = client.repositories.get_module_info(mod_name)
+        if minfo and not minfo.is_installed():
+            client.repositories.install(minfo)
+            installed.append(mod_name)
+    return installed
+
+
+def get_woob_version() -> str:
+    """Return the installed Woob Python package version string."""
+    try:
+        return importlib.metadata.version("woob")
+    except Exception:
+        try:
+            import woob as woob_pkg
+            return str(getattr(woob_pkg, "__version__", "inconnue"))
+        except Exception:
+            return "inconnue"
+
+
+def run_woob_maintenance_update(run_pip_upgrade: bool = True) -> dict[str, Any]:
+    """Upgrade the woob Python package (if permitted) and update Woob modules in ./woob_data."""
+    version_before = get_woob_version()
+    if not _woob_update_lock.acquire(blocking=False):
+        return {
+            "ok": False,
+            "status": "busy",
+            "version": version_before,
+            "version_before": version_before,
+            "version_after": version_before,
+            "log": "Une mise à jour Woob est déjà en cours. Veuillez patienter.",
+        }
+
+    logs: list[str] = []
+    modules_ok = False
+    try:
+        logs.append(f"Version actuelle de Woob : {version_before}")
+        logs.append(f"Répertoire Woob (WOOB_WORKDIR) : {get_woob_workdir()}")
+
+        if run_pip_upgrade:
+            logs.append("--- 1/2 Mise à jour du paquet Python woob (pip install --upgrade woob) ---")
+            try:
+                pip_res = subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "--upgrade", "woob"],
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                if pip_res.stdout:
+                    logs.append(pip_res.stdout.strip())
+                if pip_res.stderr:
+                    logs.append(pip_res.stderr.strip())
+                if pip_res.returncode == 0:
+                    logs.append("Mise à jour pip terminée.")
+                else:
+                    logs.append(
+                        f"Avertissement pip (code {pip_res.returncode}) : mise à jour paquet ignorée ou permissions limitées."
+                    )
+            except Exception as exc:
+                logs.append(f"Avertissement pip : impossible de mettre à jour le paquet ({exc}).")
+        else:
+            logs.append("--- 1/2 Mise à jour pip ignorée (--skip-pip) ---")
+
+        logs.append("--- 2/2 Mise à jour des dépôts et modules Woob ---")
+        try:
+            client = create_woob_client()
+            installed_mods = update_woob_modules(client)
+            logs.append("Dépôts Woob mis à jour via Python API (Woob.update()).")
+            if installed_mods:
+                logs.append(f"Modules installés : {', '.join(installed_mods)}")
+            modules_ok = True
+        except Exception as exc:
+            logs.append(f"Échec API Python ({exc}), repli sur CLI `woob update`...")
+            env = {**os.environ, "WOOB_WORKDIR": get_woob_workdir()}
+            try:
+                cli_res = subprocess.run(
+                    ["woob", "update"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if cli_res.stdout:
+                    logs.append(cli_res.stdout.strip())
+                if cli_res.stderr:
+                    logs.append(cli_res.stderr.strip())
+                modules_ok = cli_res.returncode == 0
+            except Exception as cli_exc:
+                logs.append(f"Erreur CLI `woob update` : {cli_exc}")
+                modules_ok = False
+
+        version_after = version_before
+        try:
+            ver_res = subprocess.run(
+                [sys.executable, "-c", "import importlib.metadata; print(importlib.metadata.version('woob'))"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if ver_res.returncode == 0 and ver_res.stdout.strip():
+                version_after = ver_res.stdout.strip()
+        except Exception:
+            pass
+
+        logs.append(f"Version après mise à jour : {version_after}")
+        return {
+            "ok": modules_ok,
+            "status": "ok" if modules_ok else "error",
+            "version": version_after,
+            "version_before": version_before,
+            "version_after": version_after,
+            "log": "\n".join(logs),
+        }
+    finally:
+        _woob_update_lock.release()
 
 
 def _normalize_woob_date(raw_date: Any) -> str:
@@ -422,6 +633,123 @@ def _iter_account_transactions_ordered(backend: Module, acc: Any) -> list[tuple[
     return items
 
 
+def _sync_single_backend(
+    conn: sqlite3.Connection,
+    backend: Module,
+    now_iso: str,
+) -> tuple[int, int, int, int, int, list[dict[str, Any]]]:
+    """Synchronize one loaded Woob backend into SQLite; returns counters and discovered accounts."""
+    imported = 0
+    reconciled = 0
+    advanced_recurring = 0
+    skipped = 0
+    accounts_synced = 0
+    discovered: list[dict[str, Any]] = []
+
+    for acc in backend.iter_accounts():
+        info = _serialize_woob_account(acc, backend.name)
+        discovered.append(info)
+
+        local_acc = _find_linked_local_account(conn, info)
+        if not local_acc:
+            continue
+
+        local_id = int(local_acc["id"])
+        woob_id = info["woob_id"]
+
+        # Clean OFX -> Woob overlap transition check
+        has_ofx = bool(
+            conn.execute(
+                "SELECT 1 FROM transactions WHERE account_id = ? AND source = 'ofx' LIMIT 1",
+                (local_id,),
+            ).fetchone()
+        )
+        last_ofx_row = conn.execute(
+            "SELECT MAX(date) AS max_dt FROM transactions WHERE account_id = ? AND source = 'ofx'",
+            (local_id,),
+        ).fetchone()
+        last_ofx_date: date | None = None
+        ofx_cutoff: date | None = None
+        if has_ofx and last_ofx_row and last_ofx_row["max_dt"]:
+            last_ofx_date = date.fromisoformat(str(last_ofx_row["max_dt"])[:10])
+            ofx_cutoff = last_ofx_date - timedelta(days=3)
+
+        for tr, is_coming in _iter_account_transactions_ordered(backend, acc):
+            tx_date_str = _normalize_woob_date(getattr(tr, "date", None) or getattr(tr, "rdate", None))
+            tx_dt = date.fromisoformat(tx_date_str)
+            try:
+                amount = round(float(tr.amount), 2)
+            except (TypeError, ValueError):
+                continue
+
+            raw_label = str(getattr(tr, "raw", "") or getattr(tr, "label", "") or "").strip()
+            payee = str(getattr(tr, "label", "") or raw_label or "Opération bancaire").strip()
+            memo = "" if raw_label == payee else raw_label
+
+            # Skip settled history strictly older than (last OFX date - 3 days)
+            if not is_coming and ofx_cutoff is not None and tx_dt < ofx_cutoff:
+                skipped += 1
+                continue
+
+            # On the 3-day OFX overlap window, avoid duplicating already-imported/reconciled items
+            if (
+                not is_coming
+                and ofx_cutoff is not None
+                and last_ofx_date is not None
+                and ofx_cutoff <= tx_dt <= last_ofx_date
+            ):
+                existing_same = conn.execute(
+                    """
+                    SELECT id FROM transactions
+                    WHERE account_id = ?
+                      AND date = ?
+                      AND ABS(amount - ?) < 0.01
+                      AND (source = 'ofx' OR is_reconciled = 1)
+                    LIMIT 1
+                    """,
+                    (local_id, tx_date_str, amount),
+                ).fetchone()
+                if existing_same:
+                    skipped += 1
+                    continue
+
+            fitid = _build_woob_fitid(woob_id, tr, tx_date_str, amount, raw_label)
+            outcome = process_imported_bank_transaction(
+                conn,
+                account_id=local_id,
+                tx_date_str=tx_date_str,
+                amount=amount,
+                payee=payee,
+                memo=memo,
+                fitid=fitid,
+                source="woob",
+                is_coming=is_coming,
+                smart_reconcile=True,
+                default_reconciled=1,
+            )
+            if outcome.action == "imported":
+                imported += 1
+            elif outcome.action == "reconciled":
+                reconciled += 1
+            else:
+                skipped += 1
+            if outcome.advanced_recurring:
+                advanced_recurring += 1
+
+        conn.execute(
+            """
+            UPDATE accounts
+            SET last_synced_at = ?, sync_status = 'ok', sync_error = NULL,
+                woob_backend_name = COALESCE(NULLIF(woob_backend_name, ''), ?)
+            WHERE id = ?
+            """,
+            (now_iso, backend.name, local_id),
+        )
+        accounts_synced += 1
+
+    return imported, reconciled, advanced_recurring, skipped, accounts_synced, discovered
+
+
 def _sync_loaded_backends(
     conn: sqlite3.Connection,
     backends: list[Module],
@@ -433,111 +761,40 @@ def _sync_loaded_backends(
     skipped_total = 0
     accounts_synced = 0
     discovered: list[dict[str, Any]] = []
+    expired_backends: list[str] = []
+    backend_errors: list[str] = []
+    synced_backend_names: set[str] = set()
     now_iso = datetime.now().isoformat(timespec="seconds")
 
     for backend in backends:
-        for acc in backend.iter_accounts():
-            info = _serialize_woob_account(acc, backend.name)
-            discovered.append(info)
-
-            local_acc = _find_linked_local_account(conn, info)
-            if not local_acc:
-                continue
-
-            local_id = int(local_acc["id"])
-            woob_id = info["woob_id"]
-
-            # Clean OFX -> Woob overlap transition check
-            has_ofx = bool(
-                conn.execute(
-                    "SELECT 1 FROM transactions WHERE account_id = ? AND source = 'ofx' LIMIT 1",
-                    (local_id,),
-                ).fetchone()
-            )
-            last_ofx_row = conn.execute(
-                "SELECT MAX(date) AS max_dt FROM transactions WHERE account_id = ? AND source = 'ofx'",
-                (local_id,),
-            ).fetchone()
-            last_ofx_date: date | None = None
-            ofx_cutoff: date | None = None
-            if has_ofx and last_ofx_row and last_ofx_row["max_dt"]:
-                last_ofx_date = date.fromisoformat(str(last_ofx_row["max_dt"])[:10])
-                ofx_cutoff = last_ofx_date - timedelta(days=3)
-
-            for tr, is_coming in _iter_account_transactions_ordered(backend, acc):
-                tx_date_str = _normalize_woob_date(getattr(tr, "date", None) or getattr(tr, "rdate", None))
-                tx_dt = date.fromisoformat(tx_date_str)
-                try:
-                    amount = round(float(tr.amount), 2)
-                except (TypeError, ValueError):
-                    continue
-
-                raw_label = str(getattr(tr, "raw", "") or getattr(tr, "label", "") or "").strip()
-                payee = str(getattr(tr, "label", "") or raw_label or "Opération bancaire").strip()
-                memo = "" if raw_label == payee else raw_label
-
-                # Skip settled history strictly older than (last OFX date - 3 days)
-                if not is_coming and ofx_cutoff is not None and tx_dt < ofx_cutoff:
-                    skipped_total += 1
-                    continue
-
-                # On the 3-day OFX overlap window, avoid duplicating already-imported/reconciled items
-                if (
-                    not is_coming
-                    and ofx_cutoff is not None
-                    and last_ofx_date is not None
-                    and ofx_cutoff <= tx_dt <= last_ofx_date
-                ):
-                    existing_same = conn.execute(
-                        """
-                        SELECT id FROM transactions
-                        WHERE account_id = ?
-                          AND date = ?
-                          AND ABS(amount - ?) < 0.01
-                          AND (source = 'ofx' OR is_reconciled = 1)
-                        LIMIT 1
-                        """,
-                        (local_id, tx_date_str, amount),
-                    ).fetchone()
-                    if existing_same:
-                        skipped_total += 1
-                        continue
-
-                fitid = _build_woob_fitid(woob_id, tr, tx_date_str, amount, raw_label)
-                outcome = process_imported_bank_transaction(
-                    conn,
-                    account_id=local_id,
-                    tx_date_str=tx_date_str,
-                    amount=amount,
-                    payee=payee,
-                    memo=memo,
-                    fitid=fitid,
-                    source="woob",
-                    is_coming=is_coming,
-                    smart_reconcile=True,
-                    default_reconciled=1,
-                )
-                if outcome.action == "imported":
-                    imported_total += 1
-                elif outcome.action == "reconciled":
-                    reconciled_total += 1
-                else:
-                    skipped_total += 1
-                if outcome.advanced_recurring:
-                    advanced_recurring_total += 1
-
+        try:
+            imp, rec, adv, skp, cnt, disc = _sync_single_backend(conn, backend, now_iso)
+            imported_total += imp
+            reconciled_total += rec
+            advanced_recurring_total += adv
+            skipped_total += skp
+            accounts_synced += cnt
+            discovered.extend(disc)
+            synced_backend_names.add(backend.name)
+        except Exception as exc:
+            err_msg = _extract_error_message(exc)
+            is_auth = _is_auth_exception(exc)
+            b_status = "expired" if is_auth else "error"
+            if is_auth:
+                expired_backends.append(backend.name)
+            backend_errors.append(f"{backend.name}: {err_msg}")
             conn.execute(
                 """
                 UPDATE accounts
-                SET last_synced_at = ?, sync_status = 'ok', sync_error = NULL
-                WHERE id = ?
+                SET sync_status = ?, sync_error = ?
+                WHERE (woob_backend_name = ? OR (woob_backend_name IS NULL AND woob_account_id IS NOT NULL))
+                  AND is_archived = 0
                 """,
-                (now_iso, local_id),
+                (b_status, err_msg, backend.name),
             )
-            accounts_synced += 1
 
     if discovered:
-        save_discovered_accounts(discovered)
+        save_discovered_accounts(discovered, replace_backends=synced_backend_names)
 
     # Compute remaining consent days across linked accounts
     days_rows = conn.execute(
@@ -553,31 +810,44 @@ def _sync_loaded_backends(
             except ValueError:
                 pass
 
+    if backend_errors and accounts_synced == 0:
+        return WoobSyncResult(
+            status="expired" if expired_backends else "error",
+            message=" | ".join(backend_errors),
+            min_consent_days_left=min_days,
+            expired_backends=expired_backends,
+        )
+
     summary = _format_sync_summary(
         imported_total,
         reconciled_total,
         advanced_recurring_total,
         skipped_total,
     )
+    msg = f"Synchronisation terminée : {summary}."
+    if backend_errors:
+        msg += f" Avertissement : {' | '.join(backend_errors)}"
     return WoobSyncResult(
-        status="ok",
+        status="expired" if expired_backends else ("error" if backend_errors else "ok"),
         imported_count=imported_total,
         reconciled_count=reconciled_total,
         advanced_recurring_count=advanced_recurring_total,
         skipped_count=skipped_total,
         accounts_synced=accounts_synced,
         discovered_accounts=discovered,
-        message=f"Synchronisation terminée : {summary}.",
+        message=msg,
         min_consent_days_left=min_days,
+        expired_backends=expired_backends,
     )
 
 
-def sync_all_accounts(db_path: str | None = None) -> WoobSyncResult:
-    """Synchronize all linked Woob accounts without interactive 2FA prompts."""
+def sync_all_accounts(db_path: str | None = None, backend_name: str | None = None) -> WoobSyncResult:
+    """Synchronize linked Woob accounts (all configured backends or a specific one)."""
     ensure_backend_from_env()
     woob = create_woob_client()
     load_errors: list[Any] = []
-    backends = list(woob.load_backends(CapBank, errors=load_errors).values())
+    names_filter = [backend_name] if backend_name else None
+    backends = list(woob.load_backends(CapBank, names=names_filter, errors=load_errors).values())
 
     if not backends:
         if load_errors:
@@ -597,17 +867,28 @@ def sync_all_accounts(db_path: str | None = None) -> WoobSyncResult:
         is_auth = _is_auth_exception(exc)
         status = "expired" if is_auth else "error"
         with db_session(target_db) as conn:
-            conn.execute(
-                """
-                UPDATE accounts
-                SET sync_status = ?, sync_error = ?
-                WHERE woob_account_id IS NOT NULL AND is_archived = 0
-                """,
-                (status, err_msg),
-            )
+            if backend_name:
+                conn.execute(
+                    """
+                    UPDATE accounts
+                    SET sync_status = ?, sync_error = ?
+                    WHERE woob_backend_name = ? AND is_archived = 0
+                    """,
+                    (status, err_msg, backend_name),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE accounts
+                    SET sync_status = ?, sync_error = ?
+                    WHERE woob_account_id IS NOT NULL AND is_archived = 0
+                    """,
+                    (status, err_msg),
+                )
         return WoobSyncResult(
             status=status,
             message=err_msg,
+            expired_backends=[backend_name] if (is_auth and backend_name) else [],
         )
 
 
@@ -623,6 +904,7 @@ class RenewalManager:
         self._accounts_found: list[dict[str, Any]] = []
         self._sync_result: dict[str, Any] | None = None
         self._updated_at: str = ""
+        self._backend_name: str = ""
         self._otp_event = threading.Event()
         self._otp_value: str | None = None
 
@@ -634,12 +916,15 @@ class RenewalManager:
         error: str = "",
         accounts_found: list[dict[str, Any]] | None = None,
         sync_result: dict[str, Any] | None = None,
+        backend_name: str | None = None,
     ) -> None:
         with self._lock:
             self._state = state
             self._message = message
             self._otp_label = otp_label
             self._error = error
+            if backend_name is not None:
+                self._backend_name = backend_name
             if accounts_found is not None:
                 self._accounts_found = accounts_found
             if sync_result is not None:
@@ -654,6 +939,7 @@ class RenewalManager:
                 "message": self._message,
                 "otp_label": self._otp_label,
                 "error": self._error,
+                "backend_name": self._backend_name,
                 "accounts_found": list(self._accounts_found),
                 "sync_result": dict(self._sync_result) if self._sync_result else None,
                 "updated_at": self._updated_at,
@@ -668,8 +954,14 @@ class RenewalManager:
             self._otp_event.set()
             return True
 
-    def start_renewal(self, db_path: str | None = None, run_update: bool = True) -> dict[str, Any]:
+    def start_renewal(
+        self,
+        db_path: str | None = None,
+        run_update: bool = True,
+        backend_name: str | None = None,
+    ) -> dict[str, Any]:
         """Launch the interactive 2FA renewal + initial sync in a background daemon thread."""
+        clean_bname = (backend_name or "").strip()
         with self._lock:
             if self._state in ("updating_modules", "connecting", "waiting_2fa", "waiting_otp", "syncing"):
                 return {
@@ -677,15 +969,17 @@ class RenewalManager:
                     "message": self._message,
                     "otp_label": self._otp_label,
                     "error": self._error,
+                    "backend_name": self._backend_name,
                 }
             self._state = "updating_modules" if run_update else "connecting"
             self._message = (
-                "Mise à jour du module Crédit Agricole (Woob)..."
+                "Mise à jour des modules bancaires (Woob)..."
                 if run_update
                 else "Connexion au serveur bancaire en cours..."
             )
             self._otp_label = ""
             self._error = ""
+            self._backend_name = clean_bname
             self._accounts_found = []
             self._sync_result = None
             self._otp_value = None
@@ -695,7 +989,7 @@ class RenewalManager:
         target_db = db_path or DEFAULT_DB_PATH
         thread = threading.Thread(
             target=self._run_renewal_worker,
-            args=(target_db, run_update),
+            args=(target_db, run_update, clean_bname or None),
             daemon=True,
         )
         thread.start()
@@ -744,17 +1038,24 @@ class RenewalManager:
 
         raise RuntimeError("Nombre maximal d'étapes d'authentification forte dépassé.")
 
-    def _run_renewal_worker(self, db_path: str, run_update: bool) -> None:
+    def _run_renewal_worker(
+        self,
+        db_path: str,
+        run_update: bool,
+        backend_name: str | None = None,
+    ) -> None:
         try:
             ensure_backend_from_env()
             woob = create_woob_client()
             if run_update:
-                self._set_state("updating_modules", message="Mise à jour du module Crédit Agricole (Woob)...")
+                self._set_state("updating_modules", message="Mise à jour des modules bancaires (Woob)...")
                 update_woob_modules(woob)
 
-            self._set_state("connecting", message="Connexion sécurisée au Crédit Agricole...")
+            target_label = backend_name or "vos banques"
+            self._set_state("connecting", message=f"Connexion sécurisée à {target_label}...")
             load_errors: list[Any] = []
-            backends = list(woob.load_backends(CapBank, errors=load_errors).values())
+            names_filter = [backend_name] if backend_name else None
+            backends = list(woob.load_backends(CapBank, names=names_filter, errors=load_errors).values())
             if not backends:
                 if load_errors:
                     err_details = "; ".join(f"{e.backend_name}: {e.error}" for e in load_errors)
@@ -763,28 +1064,39 @@ class RenewalManager:
                     "Aucun backend bancaire configuré. Enregistrez vos identifiants sur /bank-connect."
                 )
 
-            all_accounts: list[Any] = []
             discovered: list[dict[str, Any]] = []
+            renewed_backend_names: set[str] = set()
+            renewed_woob_ids: set[str] = set()
             for backend in backends:
+                self._set_state("connecting", message=f"Connexion sécurisée ({backend.name})...")
                 accs = self._iter_accounts_interactive(backend)
-                all_accounts.extend(accs)
+                renewed_backend_names.add(backend.name)
                 for acc in accs:
-                    discovered.append(_serialize_woob_account(acc, backend.name))
+                    serialized = _serialize_woob_account(acc, backend.name)
+                    discovered.append(serialized)
+                    for key in ("woob_id", "iban", "raw_id"):
+                        if serialized.get(key):
+                            renewed_woob_ids.add(str(serialized[key]))
 
-            save_discovered_accounts(discovered)
+            save_discovered_accounts(discovered, replace_backends=renewed_backend_names)
 
-            # Update 90-day consent expiration on all linked accounts
+            # Update 90-day consent expiration on linked accounts belonging to the renewed backends
             new_expiry = (date.today() + timedelta(days=90)).isoformat()
-            now_iso = datetime.now().isoformat(timespec="seconds")
             with db_session(db_path) as conn:
-                conn.execute(
+                if renewed_backend_names or renewed_woob_ids:
+                    b_placeholders = ",".join("?" for _ in renewed_backend_names) if renewed_backend_names else "''"
+                    id_placeholders = ",".join("?" for _ in renewed_woob_ids) if renewed_woob_ids else "''"
+                    sql = f"""
+                        UPDATE accounts
+                        SET consent_expires_at = ?, sync_status = 'ok', sync_error = NULL
+                        WHERE is_archived = 0
+                          AND (
+                            woob_backend_name IN ({b_placeholders})
+                            OR (woob_backend_name IS NULL AND woob_account_id IN ({id_placeholders}))
+                          )
                     """
-                    UPDATE accounts
-                    SET consent_expires_at = ?, sync_status = 'ok', sync_error = NULL
-                    WHERE woob_account_id IS NOT NULL AND is_archived = 0
-                    """,
-                    (new_expiry,),
-                )
+                    params_upd: list[Any] = [new_expiry, *sorted(renewed_backend_names), *sorted(renewed_woob_ids)]
+                    conn.execute(sql, params_upd)
 
             self._set_state(
                 "syncing",
@@ -817,14 +1129,24 @@ class RenewalManager:
             err_msg = _extract_error_message(exc)
             try:
                 with db_session(db_path) as conn:
-                    conn.execute(
-                        """
-                        UPDATE accounts
-                        SET sync_status = 'expired', sync_error = ?
-                        WHERE woob_account_id IS NOT NULL AND is_archived = 0
-                        """,
-                        (err_msg,),
-                    )
+                    if backend_name:
+                        conn.execute(
+                            """
+                            UPDATE accounts
+                            SET sync_status = 'expired', sync_error = ?
+                            WHERE woob_backend_name = ? AND is_archived = 0
+                            """,
+                            (err_msg, backend_name),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE accounts
+                            SET sync_status = 'expired', sync_error = ?
+                            WHERE woob_account_id IS NOT NULL AND is_archived = 0
+                            """,
+                            (err_msg,),
+                        )
             except Exception:
                 pass
             self._set_state(

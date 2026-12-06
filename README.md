@@ -4,11 +4,17 @@ Application web de gestion de finances personnelles inspirée de **Microsoft Mon
 
 ## Fonctionnalités
 
-- **Synchronisation bancaire automatique (Woob / Crédit Agricole)** :
-  - Module `cragr` configurable via `.env` (`CA_WEBSITE`, `CA_LOGIN`, `CA_PASSWORD`) ou depuis l'interface `/bank-connect` (`./woob_data/backends` en permissions `0600`).
+- **Synchronisation bancaire automatique Multibanques (Woob)** :
+  - Catalogue complet des banques françaises (`cragr` Crédit Agricole avec sélecteur de caisse régionale, `boursorama`, `bp`, `caissedepargne`, `creditmutuel`, `cic`, `bnporibas`, `societegenerale`, `fortuneo`, `lcl`, `hellobank` + module personnalisé), avec sections distinctes (`[cragr_1]`, `[boursorama_1]`, etc.) dans `./woob_data/backends` (`0600`).
   - Isolation complète de la configuration, des modules et des cookies de session dans `./woob_data` (`WOOB_WORKDIR`).
-  - Bouton intégré **« Renew Account »** gérant l'authentification forte **DSP2 / SécuriPass** (`AppValidation`) et les codes **OTP/SMS** (`BrowserQuestion`) de manière asynchrone avec suivi en temps réel et renouvellement du consentement pour 90 jours.
+  - Bouton intégré **« Renew Account »** par banque gérant l'authentification forte **DSP2 / SécuriPass** (`AppValidation`) et les codes **OTP/SMS** (`BrowserQuestion`) de manière asynchrone avec renouvellement pour 90 jours.
+  - Maintenance intégrée depuis `/bank-connect` (**« Mettre à jour Woob »**, `POST /bank/woob-update`) et script CLI `update_woob.py` (`--skip-pip` supporté).
   - Transition propre depuis les imports OFX (fenêtre de chevauchement de 3 jours sans doublons), prise en charge des opérations *à venir* (`pending_`), et script CLI autonome `sync_bank.py` pour automatisation via `cron` / `systemd` (code retour `0` OK, `2` SécuriPass requis, `1` erreur).
+- **Tableau de bord personnalisable, pliable & capacité d'épargne** :
+  - Vue distincte et pliable par compte avec sauvegarde d'état (`localStorage`), bouton **Tout plier / Tout déplier**, **Solde actuel**, **Solde pointé** et **Solde minimum du mois en cours** calculé jour par jour (réel + mensualités).
+  - **Capacité d'épargne** activable par compte (épargne mensuelle structurelle, épargne réelle du mois hors virements, marge avant solde minimum, projection à 12 mois).
+  - Modale **« Personnaliser »** sauvegardée côté serveur dans `app_settings` (bandeau global, graphiques/blocs par compte, visibilité des comptes).
+  - Audit strict des totaux Revenus / Dépenses *(hors virements internes et soldes initiaux dupliqués)*.
 - **Rapprochement automatique & fusion d'opérations** :
   - Lors des synchronisations Woob et imports OFX, détection automatique des opérations en attente (`is_reconciled = 0`, `fitid` vide ou `pending_*`, montant identique à ± 7 jours) pour fusionner sur place sans doublon en conservant le tiers et la catégorie utilisateur.
   - Rapprochement automatique avec l'échéancier des mensualités actives (montant identique à ± 7 jours) avec avancement automatique à l'échéance suivante.
@@ -37,10 +43,11 @@ python3 -m venv .venv
 .venv/bin/python app.py
 ```
 
-## Synchronisation planifiée (CLI)
+## Maintenance Woob & Synchronisation planifiée (CLI)
 
 ```bash
 .venv/bin/python sync_bank.py
+.venv/bin/python update_woob.py [--skip-pip]
 ```
 
 Codes de retour de `sync_bank.py` :

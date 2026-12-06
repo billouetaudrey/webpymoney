@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -60,6 +61,31 @@ def db_session(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     except Exception:
         conn.rollback()
         raise
+        conn.execute(
+            """
+            UPDATE transactions
+            SET is_transfer = 1
+            WHERE COALESCE(is_transfer, 0) = 0
+              AND (
+                source = 'transfer'
+                OR category_id IN (
+                    SELECT id FROM categories
+                    WHERE type = 'transfer'
+                       OR LOWER(name) LIKE '%virement%'
+                       OR LOWER(name) LIKE '%transfert%'
+                )
+                OR LOWER(payee) LIKE 'virement vers %'
+                OR LOWER(payee) LIKE 'virement depuis %'
+                OR LOWER(payee) LIKE 'virement → %'
+                OR LOWER(payee) LIKE 'virement ← %'
+                OR LOWER(payee) LIKE '%virement interne%'
+                OR LOWER(payee) LIKE '%vir interne%'
+                OR LOWER(payee) LIKE '%virement de compte à compte%'
+                OR LOWER(payee) LIKE '%virement compte à compte%'
+              )
+            """
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -81,10 +107,12 @@ def init_db(db_path: str | None = None) -> None:
                 color TEXT NOT NULL DEFAULT '#0d6efd',
                 is_archived INTEGER NOT NULL DEFAULT 0,
                 woob_account_id TEXT,
+                woob_backend_name TEXT,
                 consent_expires_at TEXT,
                 last_synced_at TEXT,
                 sync_status TEXT NOT NULL DEFAULT 'ok',
                 sync_error TEXT,
+                show_savings_capacity INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
@@ -134,6 +162,7 @@ def init_db(db_path: str | None = None) -> None:
                 source TEXT NOT NULL DEFAULT 'manual'
                     CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob')),
                 is_reconciled INTEGER NOT NULL DEFAULT 0,
+                is_transfer INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
                 FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
@@ -150,6 +179,11 @@ def init_db(db_path: str | None = None) -> None:
                 statement_balance REAL,
                 imported_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
 
             CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_account_fitid
@@ -178,14 +212,24 @@ def init_db(db_path: str | None = None) -> None:
         }
         acc_migrations = [
             ("woob_account_id", "ALTER TABLE accounts ADD COLUMN woob_account_id TEXT"),
+            ("woob_backend_name", "ALTER TABLE accounts ADD COLUMN woob_backend_name TEXT"),
             ("consent_expires_at", "ALTER TABLE accounts ADD COLUMN consent_expires_at TEXT"),
             ("last_synced_at", "ALTER TABLE accounts ADD COLUMN last_synced_at TEXT"),
             ("sync_status", "ALTER TABLE accounts ADD COLUMN sync_status TEXT NOT NULL DEFAULT 'ok'"),
             ("sync_error", "ALTER TABLE accounts ADD COLUMN sync_error TEXT"),
+            ("show_savings_capacity", "ALTER TABLE accounts ADD COLUMN show_savings_capacity INTEGER NOT NULL DEFAULT 0"),
         ]
         for col_name, alter_sql in acc_migrations:
             if col_name not in acc_cols:
                 conn.execute(alter_sql)
+
+        # Non-destructive column migration on existing transactions table
+        tx_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(transactions)").fetchall()
+        }
+        if "is_transfer" not in tx_cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN is_transfer INTEGER NOT NULL DEFAULT 0")
 
         conn.execute(
             """
@@ -289,6 +333,7 @@ def init_db(db_path: str | None = None) -> None:
                     source TEXT NOT NULL DEFAULT 'manual'
                         CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob')),
                     is_reconciled INTEGER NOT NULL DEFAULT 0,
+                    is_transfer INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
                     FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
@@ -296,11 +341,11 @@ def init_db(db_path: str | None = None) -> None:
                 );
                 INSERT INTO transactions_new (
                     id, account_id, category_id, recurring_id, transfer_group_id,
-                    date, payee, memo, amount, fitid, source, is_reconciled, created_at
+                    date, payee, memo, amount, fitid, source, is_reconciled, is_transfer, created_at
                 )
                 SELECT
                     id, account_id, category_id, recurring_id, transfer_group_id,
-                    date, payee, memo, amount, fitid, source, is_reconciled, created_at
+                    date, payee, memo, amount, fitid, source, is_reconciled, COALESCE(is_transfer, 0), created_at
                 FROM transactions;
                 DROP TABLE transactions;
                 ALTER TABLE transactions_new RENAME TO transactions;
@@ -320,6 +365,31 @@ def init_db(db_path: str | None = None) -> None:
                 """
             )
             conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute(
+            """
+            UPDATE transactions
+            SET is_transfer = 1
+            WHERE COALESCE(is_transfer, 0) = 0
+              AND (
+                source = 'transfer'
+                OR category_id IN (
+                    SELECT id FROM categories
+                    WHERE type = 'transfer'
+                       OR LOWER(name) LIKE '%virement%'
+                       OR LOWER(name) LIKE '%transfert%'
+                )
+                OR LOWER(payee) LIKE 'virement vers %'
+                OR LOWER(payee) LIKE 'virement depuis %'
+                OR LOWER(payee) LIKE 'virement → %'
+                OR LOWER(payee) LIKE 'virement ← %'
+                OR LOWER(payee) LIKE '%virement interne%'
+                OR LOWER(payee) LIKE '%vir interne%'
+                OR LOWER(payee) LIKE '%virement de compte à compte%'
+                OR LOWER(payee) LIKE '%virement compte à compte%'
+              )
+            """
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -418,3 +488,41 @@ def match_category_by_text(
         (fallback_name,),
     ).fetchone()
     return int(fallback["id"]) if fallback else None
+
+
+def is_transfer_category(conn: sqlite3.Connection, category_id: int | None) -> bool:
+    """Return True if a category represents an internal transfer."""
+    if not category_id:
+        return False
+    row = conn.execute(
+        "SELECT type, name FROM categories WHERE id = ?",
+        (category_id,),
+    ).fetchone()
+    if not row:
+        return False
+    name_low = (row["name"] or "").lower()
+    return row["type"] == "transfer" or "virement" in name_low or "transfert" in name_low
+
+
+def get_app_setting(conn: sqlite3.Connection, key: str, default: Any = None) -> Any:
+    """Read a JSON-encoded setting from app_settings, returning default if absent."""
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return default
+    try:
+        return json.loads(row["value"])
+    except (ValueError, TypeError):
+        return row["value"]
+
+
+def set_app_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
+    """Persist a JSON-encoded setting into app_settings."""
+    encoded = json.dumps(value, ensure_ascii=False)
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value)
+        VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, encoded),
+    )
