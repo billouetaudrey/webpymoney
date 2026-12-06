@@ -56,6 +56,14 @@
       <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#modalDashboardPrefs">
         <i class="bi bi-sliders2 me-1"></i>Personnaliser
       </button>
+      <button type="button" class="btn btn-sm btn-outline-danger"
+        data-bs-toggle="modal" data-bs-target="#modalExportPdf"
+        data-pdf-year="{{ selected_year }}"
+        data-pdf-month="{{ selected_month }}"
+        data-pdf-account="{{ selected_account_id or '' }}"
+        data-pdf-forecast="{{ forecast_months }}">
+        <i class="bi bi-file-earmark-pdf me-1"></i>Export PDF
+      </button>
     </div>
     <div class="d-flex flex-wrap gap-2">
       <form method="post" action="{{ url_for('bank_sync') }}" class="d-inline">

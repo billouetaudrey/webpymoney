@@ -41,9 +41,21 @@
         {% endfor %}
       </select>
     </div>
-    <div class="col-4 col-md-2 text-md-end">
-      <a href="{{ url_for('evolution') }}" class="btn btn-sm btn-outline-secondary w-100">
-        <i class="bi bi-arrow-counterclockwise me-1"></i>Réinitialiser
+    <div class="col-4 col-md-2 d-flex gap-1 justify-content-md-end">
+      <button type="button" class="btn btn-sm btn-outline-danger flex-grow-1"
+        data-bs-toggle="modal" data-bs-target="#modalExportPdf"
+        data-pdf-year="{{ selected_year }}"
+        data-pdf-month="{{ selected_month }}"
+        data-pdf-account="{{ selected_account_id or '' }}"
+        data-pdf-forecast="{{ forecast_months }}"
+        data-pdf-start="{{ forecast_start_iso }}"
+        data-pdf-end="{{ forecast_end_iso }}"
+        data-pdf-custom="{{ 1 if custom_range_active else 0 }}"
+        title="Exporter les graphiques en PDF">
+        <i class="bi bi-file-earmark-pdf me-1"></i>PDF
+      </button>
+      <a href="{{ url_for('evolution') }}" class="btn btn-sm btn-outline-secondary" title="Réinitialiser les filtres">
+        <i class="bi bi-arrow-counterclockwise"></i>
       </a>
     </div>
   </div>

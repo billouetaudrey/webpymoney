@@ -26,6 +26,10 @@ Application web de gestion de finances personnelles inspirée de **Microsoft Mon
 - **Import Microsoft Money (`.qif`)** : prise en charge des exports QIF français (`Windows-1252`, dates `JJ/MM'AAAA`, virgules décimales, `Solde initial`, opérations ventilées, pointage `CX`/`C*`, virements `[Compte]`, création de comptes et catégories).
 - **Mensualités, mensualisation & virements entre comptes (ponctuels ou réguliers)** : revenus et dépenses récurrents (`hebdomadaire`, `bimensuel`, `mensuel`, `trimestriel`, `annuel`, `tous les 2 ans`), bouton rapide **« Mensualiser »** depuis `/transactions` (`POST /transactions/<id>/make-recurring`) avec calcul automatique de la prochaine échéance et rattachement à l'opération source, **virements entre comptes ponctuels ou réguliers** (`Ponctuel` / `Régulier`) créant deux règles jumelées synchronisées (pause, exécution manuelle, suppression, projection et matérialisation `source='transfer'`), export/import CSV en masse et fichier modèle ([exemple_mensualites.csv](exemple_mensualites.csv)).
 - **Évolution & Projections long terme** : page dédiée **Évolution** (`/evolution`) avec sélection rapide (`Aujourd'hui`, `Mois`, `3 prochains mois`, `Année`, `Personnalisé`), sélection de plage `Du / Au`, synchronisation avec le zoom souris Plotly et détail mois par mois jusqu'à plusieurs années.
+- **Export graphique PDF** (`GET /reports/export-pdf`) : génération vectorielle multi-pages (A4 paysage) accessible depuis la barre latérale, le Tableau de bord et Évolution avec aperçu ou téléchargement :
+  - **Revenus & Dépenses** (`Mensuel` flux journaliers + catégories, `Annuel` bilan 12 mois + tableau chiffré, ou `Rapport complet`).
+  - **Évolution du solde** (courbe réel + prévisions mensualités, soldes de fin de mois et détail mensuel).
+  - **Analyse & Évolution par banque** (soldes actuels, revenus/dépenses, courbes comparées et synthèse par établissement bancaire, filtrable par banque ou par compte).
 - **Catégories & Budgets** : budgets mensuels, suivi de consommation, règles de mots-clés OFX.
 - **Interface responsive** : Bootstrap 5.3 + Bootstrap Icons + Plotly.js via CDN, thème clair/sombre persistant.
 

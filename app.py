@@ -37,6 +37,7 @@ from database import (
     set_app_setting,
 )
 from services.ofx_importer import import_ofx_file
+from services.pdf_report import generate_financial_report_pdf
 from services.qif_importer import import_qif_file
 from services.reconciliation import merge_transactions_pair
 from services.revolut_csv_importer import import_revolut_csv_file
@@ -429,6 +430,123 @@ def _build_category_donut_chart(
     return _figure_to_json(fig)
 
 
+def _compute_balance_series(
+    conn: sqlite3.Connection,
+    accounts: list[dict[str, Any]],
+    range_start: date,
+    range_end: date,
+    account_id: int | None = None,
+    account_ids: set[int] | None = None,
+    preloaded_df: pd.DataFrame | None = None,
+    preloaded_upcoming: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compute historical actual & recurring projected daily balance series for [range_start, range_end]."""
+    today = date.today()
+    if account_ids is not None:
+        relevant_accounts = [a for a in accounts if int(a["id"]) in account_ids]
+    elif account_id is not None:
+        relevant_accounts = [a for a in accounts if int(a["id"]) == account_id]
+    else:
+        relevant_accounts = list(accounts)
+
+    starting_initial = sum(float(a["initial_balance"]) for a in relevant_accounts)
+
+    if preloaded_df is not None:
+        if preloaded_df.empty:
+            all_df = preloaded_df
+        elif account_ids is not None:
+            all_df = preloaded_df[preloaded_df["account_id"].isin(account_ids)]
+        elif account_id is not None:
+            all_df = preloaded_df[preloaded_df["account_id"] == account_id]
+        else:
+            all_df = preloaded_df
+    else:
+        all_df = _load_transactions_df(conn, account_id=account_id)
+        if account_ids is not None and not all_df.empty:
+            all_df = all_df[all_df["account_id"].isin(account_ids)]
+
+    hist_points: list[tuple[str, float]] = []
+    hist_end = min(range_end, today)
+    if range_start <= hist_end:
+        if all_df.empty:
+            hist_idx = pd.date_range(range_start, hist_end, freq="D")
+            val = round(starting_initial, 2)
+            hist_points = [(d.strftime("%Y-%m-%d"), val) for d in hist_idx]
+        else:
+            prior_sum = float(all_df[all_df["date_dt"] < pd.Timestamp(range_start)]["amount"].sum())
+            base_balance = starting_initial + prior_sum
+            window_df = all_df[
+                (all_df["date_dt"] >= pd.Timestamp(range_start))
+                & (all_df["date_dt"] <= pd.Timestamp(hist_end))
+            ]
+            hist_idx = pd.date_range(range_start, hist_end, freq="D")
+            daily_net = window_df.groupby("date_dt")["amount"].sum().reindex(hist_idx, fill_value=0.0)
+            cum_balance = base_balance + daily_net.cumsum()
+            hist_points = [(d.strftime("%Y-%m-%d"), round(float(v), 2)) for d, v in zip(cum_balance.index, cum_balance.tolist())]
+
+    if all_df.empty:
+        balance_today = starting_initial
+    else:
+        balance_today = starting_initial + float(all_df[all_df["date_dt"] <= pd.Timestamp(today)]["amount"].sum())
+
+    proj_points: list[tuple[str, float]] = []
+    if range_end > today:
+        future_tx_df = (
+            all_df[(all_df["date_dt"] > pd.Timestamp(today)) & (all_df["date_dt"] <= pd.Timestamp(range_end))]
+            if not all_df.empty
+            else pd.DataFrame()
+        )
+        if preloaded_upcoming is not None:
+            upcoming = preloaded_upcoming
+        else:
+            upcoming = get_upcoming_occurrences(
+                conn,
+                start_date=today + timedelta(days=1),
+                end_date=range_end,
+                account_id=account_id,
+            )
+        if account_ids is not None:
+            upcoming = [o for o in upcoming if int(o["account_id"]) in account_ids]
+        elif account_id is not None:
+            upcoming = [o for o in upcoming if int(o["account_id"]) == account_id]
+
+        full_proj_idx = pd.date_range(today, range_end, freq="D")
+        proj_changes = pd.Series(0.0, index=full_proj_idx)
+
+        if not future_tx_df.empty:
+            for dt_val, amt in future_tx_df.groupby("date_dt")["amount"].sum().items():
+                if dt_val in proj_changes.index:
+                    proj_changes[dt_val] += float(amt)
+
+        for occ in upcoming:
+            occ_dt = pd.Timestamp(occ["date"])
+            if occ_dt in proj_changes.index:
+                proj_changes[occ_dt] += float(occ["amount"])
+
+        full_proj_series = balance_today + proj_changes.cumsum()
+        slice_start = max(range_start, today)
+        sliced_proj = full_proj_series[full_proj_series.index >= pd.Timestamp(slice_start)]
+        proj_points = [(d.strftime("%Y-%m-%d"), round(float(v), 2)) for d, v in zip(sliced_proj.index, sliced_proj.tolist())]
+
+    start_balance = (
+        hist_points[0][1]
+        if hist_points
+        else (proj_points[0][1] if proj_points else round(balance_today, 2))
+    )
+    end_balance = (
+        proj_points[-1][1]
+        if proj_points
+        else (hist_points[-1][1] if hist_points else round(balance_today, 2))
+    )
+    return {
+        "hist_points": hist_points,
+        "proj_points": proj_points,
+        "start_balance": start_balance,
+        "end_balance": end_balance,
+        "current_balance": round(balance_today, 2),
+    }
+
+
 def _build_cashflow_forecast_chart(
     conn: sqlite3.Connection,
     accounts: list[dict[str, Any]],
@@ -458,91 +576,20 @@ def _build_cashflow_forecast_chart(
         else f"fin {FRENCH_MONTHS[range_end.month]} {range_end.year}"
     )
 
-    relevant_accounts = [
-        a for a in accounts if account_id is None or a["id"] == account_id
-    ]
-    starting_initial = sum(float(a["initial_balance"]) for a in relevant_accounts)
-
-    all_df = preloaded_df if preloaded_df is not None else _load_transactions_df(conn, account_id=account_id)
-
-    # 1) Historical actual segment: up to min(range_end, today)
-    hist_dates: list[str] = []
-    hist_values: list[float] = []
-    hist_end = min(range_end, today)
-    if range_start <= hist_end:
-        if all_df.empty:
-            hist_idx = pd.date_range(range_start, hist_end, freq="D")
-            hist_dates = [d.strftime("%Y-%m-%d") for d in hist_idx]
-            hist_values = [round(starting_initial, 2)] * len(hist_idx)
-        else:
-            prior_sum = float(all_df[all_df["date_dt"] < pd.Timestamp(range_start)]["amount"].sum())
-            base_balance = starting_initial + prior_sum
-            window_df = all_df[
-                (all_df["date_dt"] >= pd.Timestamp(range_start))
-                & (all_df["date_dt"] <= pd.Timestamp(hist_end))
-            ]
-            hist_idx = pd.date_range(range_start, hist_end, freq="D")
-            daily_net = window_df.groupby("date_dt")["amount"].sum().reindex(hist_idx, fill_value=0.0)
-            cum_balance = base_balance + daily_net.cumsum()
-            hist_dates = [d.strftime("%Y-%m-%d") for d in cum_balance.index]
-            hist_values = [round(float(v), 2) for v in cum_balance.tolist()]
-
-    # Balance as of today (needed whenever range_end > today)
-    if all_df.empty:
-        balance_today = starting_initial
-    else:
-        balance_today = starting_initial + float(
-            all_df[all_df["date_dt"] <= pd.Timestamp(today)]["amount"].sum()
-        )
-
-    # 2) Future projected segment: max(range_start, today) .. range_end
-    proj_dates: list[str] = []
-    proj_values: list[float] = []
-    if range_end > today:
-        future_tx_df = (
-            all_df[
-                (all_df["date_dt"] > pd.Timestamp(today))
-                & (all_df["date_dt"] <= pd.Timestamp(range_end))
-            ]
-            if not all_df.empty
-            else pd.DataFrame()
-        )
-        upcoming = get_upcoming_occurrences(
-            conn,
-            start_date=today + timedelta(days=1),
-            end_date=range_end,
-            account_id=account_id,
-        )
-
-        full_proj_idx = pd.date_range(today, range_end, freq="D")
-        proj_changes = pd.Series(0.0, index=full_proj_idx)
-
-        if not future_tx_df.empty:
-            for dt_val, amt in future_tx_df.groupby("date_dt")["amount"].sum().items():
-                if dt_val in proj_changes.index:
-                    proj_changes[dt_val] += float(amt)
-
-        for occ in upcoming:
-            occ_dt = pd.Timestamp(occ["date"])
-            if occ_dt in proj_changes.index:
-                proj_changes[occ_dt] += float(occ["amount"])
-
-        full_proj_series = balance_today + proj_changes.cumsum()
-        slice_start = max(range_start, today)
-        sliced_proj = full_proj_series[full_proj_series.index >= pd.Timestamp(slice_start)]
-        proj_dates = [d.strftime("%Y-%m-%d") for d in sliced_proj.index]
-        proj_values = [round(float(v), 2) for v in sliced_proj.tolist()]
-
-    start_balance = (
-        hist_values[0]
-        if hist_values
-        else (proj_values[0] if proj_values else round(balance_today, 2))
+    series = _compute_balance_series(
+        conn,
+        accounts,
+        range_start,
+        range_end,
+        account_id=account_id,
+        preloaded_df=preloaded_df,
     )
-    end_balance = (
-        proj_values[-1]
-        if proj_values
-        else (hist_values[-1] if hist_values else round(balance_today, 2))
-    )
+    hist_dates = [p[0] for p in series["hist_points"]]
+    hist_values = [p[1] for p in series["hist_points"]]
+    proj_dates = [p[0] for p in series["proj_points"]]
+    proj_values = [p[1] for p in series["proj_points"]]
+    start_balance = series["start_balance"]
+    end_balance = series["end_balance"]
 
     fig = go.Figure()
     if hist_dates:
@@ -1101,13 +1148,16 @@ def create_app(db_path: str | None = None) -> Flask:
                     )
                     woob_expired_backends.append({"backend_name": bname, "label": label})
         today = date.today()
+        nav_banks = sorted({(a.get("bank_name") or "").strip() or "Autres / Manuel" for a in accounts})
         return {
             "nav_accounts": accounts,
+            "nav_banks": nav_banks,
             "nav_categories": categories,
             "total_balance": total_balance,
             "today_iso": today.isoformat(),
             "current_year": today.year,
             "current_month": today.month,
+            "nav_years": [today.year - 2, today.year - 1, today.year, today.year + 1],
             "account_type_labels": ACCOUNT_TYPE_LABELS,
             "frequency_labels": FREQUENCY_LABELS,
             "french_months": FRENCH_MONTHS,
@@ -1485,6 +1535,354 @@ def create_app(db_path: str | None = None) -> Flask:
             monthly_rows=monthly_rows,
             period_income=period_income,
             period_expense=period_expense,
+        )
+
+    @app.route("/reports/export-pdf")
+    def export_pdf_report():
+        """Generate and download a vector graphical PDF report (flows, evolution, by bank)."""
+        today = date.today()
+        params = _resolve_evolution_params(today)
+        year = params["year"]
+        month = params["month"]
+        forecast_months = params["forecast_months"]
+        start_override = params["start_override"]
+        end_override = params["end_override"]
+
+        period_mode = (request.args.get("period_mode") or "complete").strip().lower()
+        if period_mode not in ("complete", "monthly", "annual"):
+            period_mode = "complete"
+
+        if request.args.get("submitted") == "1":
+            include_flows = request.args.get("include_flows") == "1"
+            include_evolution = request.args.get("include_evolution") == "1"
+            include_by_bank = request.args.get("include_by_bank") == "1"
+        else:
+            include_flows = request.args.get("include_flows", "1") != "0"
+            include_evolution = request.args.get("include_evolution", "1") != "0"
+            include_by_bank = request.args.get("include_by_bank", "1") != "0"
+
+        filter_target = (request.args.get("filter_target") or "").strip()
+        selected_account_id = params["account_id"]
+        selected_bank_name = (request.args.get("bank_name") or "").strip() or None
+        if filter_target.startswith("account:"):
+            selected_account_id = _safe_int(filter_target.split(":", 1)[1])
+            selected_bank_name = None
+        elif filter_target.startswith("bank:"):
+            selected_bank_name = filter_target.split(":", 1)[1].strip() or None
+            selected_account_id = None
+
+        with db_session(app.config["DATABASE"]) as conn:
+            all_accounts = get_accounts_with_balances(conn, include_archived=False)
+
+            if selected_account_id is not None:
+                filtered_accounts = [a for a in all_accounts if int(a["id"]) == selected_account_id]
+                scope_label = filtered_accounts[0]["name"] if filtered_accounts else "Compte filtré"
+            elif selected_bank_name is not None:
+                filtered_accounts = [
+                    a
+                    for a in all_accounts
+                    if ((a.get("bank_name") or "").strip() or "Autres / Manuel") == selected_bank_name
+                ]
+                scope_label = f"Banque : {selected_bank_name} ({len(filtered_accounts)} compte(s))"
+            else:
+                filtered_accounts = list(all_accounts)
+                scope_label = f"Tous les comptes actifs ({len(filtered_accounts)})"
+
+            filtered_ids = {int(a["id"]) for a in filtered_accounts}
+            all_df = _load_transactions_df(conn, account_id=None)
+            scoped_df = all_df[all_df["account_id"].isin(filtered_ids)] if (not all_df.empty and filtered_ids) else all_df.iloc[0:0]
+
+            current_balance = round(sum(float(a["current_balance"]) for a in filtered_accounts), 2)
+            month_label = f"{FRENCH_MONTHS[month]} {year}"
+            ym_prefix = f"{year:04d}-{month:02d}"
+            y_prefix = f"{year:04d}-"
+
+            # Monthly & annual flows (excluding internal transfers & opening balances)
+            df_month = scoped_df[scoped_df["date"].str.startswith(ym_prefix)] if not scoped_df.empty else scoped_df
+            df_year = scoped_df[scoped_df["date"].str.startswith(y_prefix)] if not scoped_df.empty else scoped_df
+
+            if not df_month.empty:
+                m_non_tr = df_month[~df_month["exclude_from_flows"]]
+                month_income = round(float(m_non_tr[m_non_tr["amount"] > 0]["amount"].sum()), 2)
+                month_expense = round(float(m_non_tr[m_non_tr["amount"] < 0]["amount"].sum().__abs__()), 2)
+                days_in_m = calendar.monthrange(year, month)[1]
+                daily_rows = []
+                m_copy = m_non_tr.copy()
+                m_copy["day"] = m_copy["date_dt"].dt.day
+                inc_by_d = m_copy[m_copy["amount"] > 0].groupby("day")["amount"].sum().to_dict()
+                exp_by_d = m_copy[m_copy["amount"] < 0].groupby("day")["amount"].sum().abs().to_dict()
+                for d_num in range(1, days_in_m + 1):
+                    daily_rows.append(
+                        {
+                            "day": d_num,
+                            "income": round(float(inc_by_d.get(d_num, 0.0)), 2),
+                            "expense": round(float(exp_by_d.get(d_num, 0.0)), 2),
+                        }
+                    )
+            else:
+                month_income = 0.0
+                month_expense = 0.0
+                daily_rows = []
+
+            def _top_cats(df_sub: pd.DataFrame) -> list[dict[str, Any]]:
+                if df_sub.empty:
+                    return []
+                exp_sub = df_sub[(~df_sub["exclude_from_flows"]) & (df_sub["amount"] < 0)].copy()
+                if exp_sub.empty:
+                    return []
+                exp_sub["abs_amount"] = exp_sub["amount"].abs()
+                grouped = (
+                    exp_sub.groupby(["category_name", "category_color"], as_index=False)["abs_amount"]
+                    .sum()
+                    .sort_values("abs_amount", ascending=False)
+                )
+                return [
+                    {"name": r["category_name"], "color": r["category_color"], "amount": round(float(r["abs_amount"]), 2)}
+                    for _, r in grouped.iterrows()
+                ]
+
+            month_categories = _top_cats(df_month)
+            year_categories = _top_cats(df_year)
+
+            # Annual 12 months breakdown (actuals + recurring projections for >= current year)
+            incomes_map = {m: 0.0 for m in range(1, 13)}
+            expenses_map = {m: 0.0 for m in range(1, 13)}
+            if not df_year.empty:
+                y_non_tr = df_year[~df_year["exclude_from_flows"]].copy()
+                y_non_tr["m"] = y_non_tr["date_dt"].dt.month
+                for m_idx, val in y_non_tr[y_non_tr["amount"] > 0].groupby("m")["amount"].sum().items():
+                    incomes_map[int(m_idx)] += float(val)
+                for m_idx, val in y_non_tr[y_non_tr["amount"] < 0].groupby("m")["amount"].sum().abs().items():
+                    expenses_map[int(m_idx)] += float(val)
+
+            if year >= today.year and filtered_ids:
+                p_start = max(today + timedelta(days=1), date(year, 1, 1))
+                p_end = date(year, 12, 31)
+                if p_start <= p_end:
+                    up_y = get_upcoming_occurrences(conn, start_date=p_start, end_date=p_end, account_id=None)
+                    for occ in up_y:
+                        if int(occ["account_id"]) not in filtered_ids:
+                            continue
+                        occ_m = int(occ["date"][5:7])
+                        amt = float(occ["amount"])
+                        if amt >= 0:
+                            incomes_map[occ_m] += amt
+                        else:
+                            expenses_map[occ_m] += abs(amt)
+
+            annual_months = []
+            for m_idx in range(1, 13):
+                inc_m = round(incomes_map[m_idx], 2)
+                exp_m = round(expenses_map[m_idx], 2)
+                annual_months.append(
+                    {
+                        "label": FRENCH_MONTHS_SHORT[m_idx],
+                        "income": inc_m,
+                        "expense": exp_m,
+                        "net": round(inc_m - exp_m, 2),
+                    }
+                )
+            year_income = round(sum(m["income"] for m in annual_months), 2)
+            year_expense = round(sum(m["expense"] for m in annual_months), 2)
+            year_net = round(year_income - year_expense, 2)
+
+            # Resolve evolution date window
+            if start_override and end_override:
+                range_start, range_end = start_override, end_override
+                evo_label = f"{range_start.strftime('%d/%m/%Y')} → {range_end.strftime('%d/%m/%Y')}"
+            elif period_mode == "monthly":
+                range_start = date(year, month, 1)
+                range_end = date(year, month, calendar.monthrange(year, month)[1])
+                evo_label = month_label
+            elif period_mode == "annual":
+                range_start = date(year, 1, 1)
+                range_end = date(year, 12, 31)
+                evo_label = f"Année {year}"
+            else:
+                hist_days = 60 if forecast_months <= 6 else 90
+                range_start = today - timedelta(days=hist_days)
+                range_end = _add_months_to_date(today, forecast_months)
+                evo_label = f"fin {FRENCH_MONTHS[range_end.month]} {range_end.year}"
+
+            if range_start > range_end:
+                range_start, range_end = range_end, range_start
+            if (range_end - range_start).days > 7305:
+                range_start = range_end - timedelta(days=7305)
+
+            upcoming_evo = (
+                get_upcoming_occurrences(conn, start_date=today + timedelta(days=1), end_date=range_end, account_id=None)
+                if range_end > today
+                else []
+            )
+            evo_series = _compute_balance_series(
+                conn,
+                all_accounts,
+                range_start,
+                range_end,
+                account_ids=filtered_ids,
+                preloaded_df=all_df,
+                preloaded_upcoming=upcoming_evo,
+            )
+
+            # Monthly evolution table across [range_start, range_end]
+            m_tuples: list[tuple[int, int]] = []
+            cy, cm = range_start.year, range_start.month
+            while (cy, cm) <= (range_end.year, range_end.month) and len(m_tuples) < 120:
+                m_tuples.append((cy, cm))
+                cm += 1
+                if cm > 12:
+                    cm = 1
+                    cy += 1
+
+            inc_ym: dict[str, float] = {}
+            exp_ym: dict[str, float] = {}
+            net_all_ym: dict[str, float] = {}
+            if not scoped_df.empty:
+                scoped_copy = scoped_df.copy()
+                scoped_copy["ym"] = scoped_copy["date"].str.slice(0, 7)
+                for ym, grp in scoped_copy.groupby("ym"):
+                    net_all_ym[ym] = net_all_ym.get(ym, 0.0) + float(grp["amount"].sum())
+                    non_tr = grp[~grp["exclude_from_flows"]]
+                    inc_ym[ym] = inc_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] > 0]["amount"].sum())
+                    exp_ym[ym] = exp_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] < 0]["amount"].sum().__abs__())
+
+            for occ in upcoming_evo:
+                if int(occ["account_id"]) not in filtered_ids:
+                    continue
+                ym = occ["date"][:7]
+                amt = float(occ["amount"])
+                net_all_ym[ym] = net_all_ym.get(ym, 0.0) + amt
+                if amt >= 0:
+                    inc_ym[ym] = inc_ym.get(ym, 0.0) + amt
+                else:
+                    exp_ym[ym] = exp_ym.get(ym, 0.0) + abs(amt)
+
+            first_m_start = f"{m_tuples[0][0]:04d}-{m_tuples[0][1]:02d}-01" if m_tuples else range_start.isoformat()
+            run_bal = sum(float(a["initial_balance"]) for a in filtered_accounts)
+            if not scoped_df.empty:
+                run_bal += float(scoped_df[scoped_df["date"] < first_m_start]["amount"].sum())
+
+            evo_monthly_rows = []
+            period_income = 0.0
+            period_expense = 0.0
+            cur_ym = f"{today.year:04d}-{today.month:02d}"
+            for yy, mm in m_tuples:
+                ym = f"{yy:04d}-{mm:02d}"
+                inc_v = round(inc_ym.get(ym, 0.0), 2)
+                exp_v = round(exp_ym.get(ym, 0.0), 2)
+                run_bal = round(run_bal + net_all_ym.get(ym, 0.0), 2)
+                period_income += inc_v
+                period_expense += exp_v
+                evo_monthly_rows.append(
+                    {
+                        "ym": ym,
+                        "label": f"{FRENCH_MONTHS[mm]} {yy}",
+                        "short_label": f"{FRENCH_MONTHS_SHORT[mm]} {str(yy)[2:]}",
+                        "is_future": ym > cur_ym,
+                        "income": inc_v,
+                        "expense": exp_v,
+                        "net": round(inc_v - exp_v, 2),
+                        "end_balance": run_bal,
+                    }
+                )
+
+            # By-bank grouping & comparative evolution
+            bank_groups: dict[str, list[dict[str, Any]]] = {}
+            for acc in filtered_accounts:
+                bname = (acc.get("bank_name") or "").strip() or "Autres / Manuel"
+                bank_groups.setdefault(bname, []).append(acc)
+
+            bank_period_df = df_month if period_mode == "monthly" else df_year
+            bank_period_label = month_label if period_mode == "monthly" else f"Année {year}"
+            bank_rows: list[dict[str, Any]] = []
+            bank_evolution_series: list[dict[str, Any]] = []
+
+            for bname, b_accs in sorted(
+                bank_groups.items(),
+                key=lambda item: sum(float(a["current_balance"]) for a in item[1]),
+                reverse=True,
+            ):
+                b_ids = {int(a["id"]) for a in b_accs}
+                b_cur = round(sum(float(a["current_balance"]) for a in b_accs), 2)
+                if not bank_period_df.empty:
+                    b_sub = bank_period_df[bank_period_df["account_id"].isin(b_ids) & (~bank_period_df["exclude_from_flows"])]
+                    b_inc = round(float(b_sub[b_sub["amount"] > 0]["amount"].sum()), 2)
+                    b_exp = round(float(b_sub[b_sub["amount"] < 0]["amount"].sum().__abs__()), 2)
+                else:
+                    b_inc = 0.0
+                    b_exp = 0.0
+
+                b_series = _compute_balance_series(
+                    conn,
+                    all_accounts,
+                    range_start,
+                    range_end,
+                    account_ids=b_ids,
+                    preloaded_df=all_df,
+                    preloaded_upcoming=upcoming_evo,
+                )
+                merged_pts = list(b_series["hist_points"])
+                if b_series["proj_points"]:
+                    if merged_pts and b_series["proj_points"][0][0] == merged_pts[-1][0]:
+                        merged_pts.extend(b_series["proj_points"][1:])
+                    else:
+                        merged_pts.extend(b_series["proj_points"])
+
+                bank_rows.append(
+                    {
+                        "bank_name": bname,
+                        "account_count": len(b_accs),
+                        "current_balance": b_cur,
+                        "period_income": b_inc,
+                        "period_expense": b_exp,
+                        "end_balance": b_series["end_balance"],
+                    }
+                )
+                bank_evolution_series.append({"bank_name": bname, "points": merged_pts})
+
+        pdf_bytes = generate_financial_report_pdf(
+            {
+                "generated_on": today,
+                "period_mode": period_mode,
+                "include_flows": include_flows,
+                "include_evolution": include_evolution,
+                "include_by_bank": include_by_bank,
+                "scope_label": scope_label,
+                "account_count": len(filtered_accounts),
+                "year": year,
+                "month": month,
+                "month_label": month_label,
+                "current_balance": current_balance,
+                "month_income": month_income,
+                "month_expense": month_expense,
+                "monthly_daily_flows": daily_rows,
+                "month_categories": month_categories,
+                "year_categories": year_categories,
+                "annual_months": annual_months,
+                "year_income": year_income,
+                "year_expense": year_expense,
+                "year_net": year_net,
+                "evolution_label": evo_label,
+                "range_start": range_start,
+                "range_end": range_end,
+                "forecast_start_balance": evo_series["start_balance"],
+                "forecast_end_balance": evo_series["end_balance"],
+                "evolution_hist": evo_series["hist_points"],
+                "evolution_proj": evo_series["proj_points"],
+                "evolution_monthly_rows": evo_monthly_rows,
+                "period_income": round(period_income, 2),
+                "period_expense": round(period_expense, 2),
+                "bank_period_label": bank_period_label,
+                "bank_rows": bank_rows,
+                "bank_evolution_series": bank_evolution_series,
+            }
+        )
+        disp = "inline" if request.args.get("preview") == "1" else "attachment"
+        filename = f"webpymoney_rapport_{period_mode}_{today.isoformat()}.pdf"
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={"Content-Disposition": f"{disp}; filename={filename}"},
         )
 
     @app.route("/accounts")

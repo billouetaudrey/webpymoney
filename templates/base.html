@@ -198,6 +198,9 @@
       <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
         <i class="bi bi-filetype-raw me-1"></i>Importer depuis Money (QIF)
       </button>
+      <button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#modalExportPdf">
+        <i class="bi bi-file-earmark-pdf me-1"></i>Export graphique PDF
+      </button>
     </div>
   </aside>
 
@@ -531,6 +534,108 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
         <button type="submit" class="btn btn-primary" id="transferSubmitBtn">Effectuer le virement</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Export PDF Report -->
+<div class="modal fade" id="modalExportPdf" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="exportPdfForm" method="get" action="{{ url_for('export_pdf_report') }}">
+      <input type="hidden" name="submitted" value="1">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-file-earmark-pdf me-2 text-danger"></i>Exporter un rapport graphique PDF</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-12">
+          <label class="form-label">Vue / Période d'analyse</label>
+          <select name="period_mode" id="pdfPeriodMode" class="form-select">
+            <option value="complete" selected>Rapport complet (Mensuel + Annuel + Évolution + Par banque)</option>
+            <option value="monthly">Focus mensuel (flux journaliers, catégories &amp; mois sélectionné)</option>
+            <option value="annual">Focus annuel (bilan 12 mois, tableau chiffré &amp; par banque)</option>
+          </select>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Périmètre (Banque ou Compte)</label>
+          <select name="filter_target" id="pdfFilterTarget" class="form-select">
+            <option value="">Toutes les banques et comptes actifs ({{ nav_accounts|length }})</option>
+            {% if nav_banks %}
+            <optgroup label="Par banque">
+              {% for bank_label in nav_banks %}
+                <option value="bank:{{ bank_label }}">{{ bank_label }}</option>
+              {% endfor %}
+            </optgroup>
+            {% endif %}
+            <optgroup label="Par compte">
+              {% for acc in nav_accounts %}
+                <option value="account:{{ acc.id }}">{{ acc.name }}{% if acc.bank_name %} ({{ acc.bank_name }}){% endif %}</option>
+              {% endfor %}
+            </optgroup>
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Mois</label>
+          <select name="month" id="pdfMonth" class="form-select">
+            {% for m in range(1, 13) %}
+              <option value="{{ m }}" {% if m == current_month %}selected{% endif %}>{{ french_months[m] }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Année</label>
+          <select name="year" id="pdfYear" class="form-select">
+            {% for y in nav_years %}
+              <option value="{{ y }}" {% if y == current_year %}selected{% endif %}>{{ y }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Horizon évolution</label>
+          <select name="forecast_months" id="pdfForecastMonths" class="form-select">
+            <option value="2">2 mois</option>
+            <option value="6">6 mois</option>
+            <option value="12" selected>12 mois (1 an)</option>
+            <option value="24">24 mois (2 ans)</option>
+            <option value="36">36 mois (3 ans)</option>
+            <option value="60">60 mois (5 ans)</option>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label small text-body-secondary">Évolution Du (optionnel)</label>
+          <input type="date" name="forecast_start" id="pdfRangeStart" class="form-control form-control-sm">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label small text-body-secondary">Au (optionnel)</label>
+          <input type="date" name="forecast_end" id="pdfRangeEnd" class="form-control form-control-sm">
+        </div>
+        <div class="col-12">
+          <label class="form-label d-block mb-1">Graphiques à inclure dans le PDF</label>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="include_flows" id="pdfIncludeFlows" value="1" checked>
+            <label class="form-check-label small" for="pdfIncludeFlows">Revenus &amp; Dépenses (mensuel / annuel &amp; catégories)</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="include_evolution" id="pdfIncludeEvolution" value="1" checked>
+            <label class="form-check-label small" for="pdfIncludeEvolution">Évolution du solde (réel + prévision mensualités)</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="include_by_bank" id="pdfIncludeByBank" value="1" checked>
+            <label class="form-check-label small" for="pdfIncludeByBank">Analyse &amp; évolution comparée par banque</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer d-flex justify-content-between">
+        <button type="submit" name="preview" value="1" formtarget="_blank" class="btn btn-outline-secondary btn-sm">
+          <i class="bi bi-eye me-1"></i>Aperçu
+        </button>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+          <button type="submit" class="btn btn-danger">
+            <i class="bi bi-file-earmark-pdf me-1"></i>Télécharger le PDF
+          </button>
+        </div>
       </div>
     </form>
   </div>
@@ -1139,6 +1244,42 @@
           transferOnceRadio.checked = true;
         }
         syncTransferMode();
+      });
+    }
+
+    // Export PDF modal: inherit page filters when opened from Dashboard or Evolution
+    const modalExportPdfEl = document.getElementById("modalExportPdf");
+    if (modalExportPdfEl) {
+      modalExportPdfEl.addEventListener("show.bs.modal", (ev) => {
+        const d = ev.relatedTarget?.dataset;
+        if (!d) return;
+        const yearEl = document.getElementById("pdfYear");
+        const monthEl = document.getElementById("pdfMonth");
+        const targetEl = document.getElementById("pdfFilterTarget");
+        const fcEl = document.getElementById("pdfForecastMonths");
+        const startEl = document.getElementById("pdfRangeStart");
+        const endEl = document.getElementById("pdfRangeEnd");
+        const modeEl = document.getElementById("pdfPeriodMode");
+
+        if (yearEl && d.pdfYear) {
+          if (!Array.from(yearEl.options).some((o) => o.value === d.pdfYear)) {
+            yearEl.add(new Option(d.pdfYear, d.pdfYear));
+          }
+          yearEl.value = d.pdfYear;
+        }
+        if (monthEl && d.pdfMonth) monthEl.value = d.pdfMonth;
+        if (targetEl) targetEl.value = d.pdfAccount ? `account:${d.pdfAccount}` : "";
+        if (fcEl && d.pdfForecast) fcEl.value = d.pdfForecast;
+        if (startEl && endEl) {
+          if (d.pdfCustom === "1") {
+            startEl.value = d.pdfStart || "";
+            endEl.value = d.pdfEnd || "";
+          } else {
+            startEl.value = "";
+            endEl.value = "";
+          }
+        }
+        if (modeEl && d.pdfMode) modeEl.value = d.pdfMode;
       });
     }
   });
