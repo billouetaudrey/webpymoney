@@ -2162,6 +2162,8 @@ def create_app(db_path: str | None = None) -> Flask:
             days_vals = [a["consent_days_left"] for a in b_linked if a.get("consent_days_left") is not None]
             binfo["min_days_left"] = min(days_vals) if days_vals else None
 
+        selected_bank = (request.args.get("bank") or "").strip()
+
         return render_template(
             "bank_connect.html",
             ca_websites=woob_sync.CA_REGIONAL_WEBSITES,
@@ -2175,6 +2177,7 @@ def create_app(db_path: str | None = None) -> Flask:
             woob_version=woob_sync.get_woob_version(),
             eb_status=eb_status,
             eb_default_redirect_url=request.url_root.rstrip("/") + url_for("bank_enablebanking_callback"),
+            selected_bank=selected_bank,
         )
 
     @app.route("/bank/configure", methods=["POST"])
@@ -2362,7 +2365,7 @@ def create_app(db_path: str | None = None) -> Flask:
             )
         except Exception as exc:
             flash(f"Erreur génération clé RSA : {exc}", "danger")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("bank_connect", bank="revolut"))
 
     @app.route("/bank/enablebanking/configure", methods=["POST"])
     def bank_enablebanking_configure():
@@ -2384,7 +2387,7 @@ def create_app(db_path: str | None = None) -> Flask:
             )
         except Exception as exc:
             flash(f"Erreur configuration Enable Banking : {exc}", "danger")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("bank_connect", bank="revolut"))
 
     @app.route("/bank/enablebanking/auth", methods=["POST"])
     def bank_enablebanking_auth():
@@ -2398,7 +2401,7 @@ def create_app(db_path: str | None = None) -> Flask:
             return redirect(auth_url)
         except Exception as exc:
             flash(f"Impossible d'initier la connexion Revolut Enable Banking : {exc}", "danger")
-            return redirect(url_for("bank_connect"))
+            return redirect(url_for("bank_connect", bank="revolut"))
 
     @app.route("/bank/enablebanking/callback")
     def bank_enablebanking_callback():
@@ -2422,7 +2425,7 @@ def create_app(db_path: str | None = None) -> Flask:
             )
         except Exception as exc:
             flash(f"Erreur lors du retour OAuth Enable Banking : {exc}", "danger")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("bank_connect", bank="revolut"))
 
     @app.route("/bank/enablebanking/complete-manual", methods=["POST"])
     def bank_enablebanking_complete_manual():
@@ -2441,7 +2444,7 @@ def create_app(db_path: str | None = None) -> Flask:
             )
         except Exception as exc:
             flash(f"Erreur finalisation manuelle Enable Banking : {exc}", "danger")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("bank_connect", bank="revolut"))
 
     @app.route("/bank/enablebanking/delete", methods=["POST"])
     def bank_enablebanking_delete():

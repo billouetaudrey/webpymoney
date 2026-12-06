@@ -5,8 +5,8 @@ Application web de gestion de finances personnelles inspirée de **Microsoft Mon
 ## Fonctionnalités
 
 - **Synchronisation bancaire automatique Multibanques (Woob + Revolut OpenBanking DSP2)** :
-  - Catalogue complet des banques françaises (`cragr` Crédit Agricole avec sélecteur de caisse régionale, `boursorama`, `bp`, `caissedepargne`, `creditmutuel`, `cic`, `bnporibas`, `societegenerale`, `fortuneo`, `lcl`, `hellobank` + module personnalisé), avec sections distinctes (`[cragr_1]`, `[boursorama_1]`, etc.) dans `./woob_data/backends` (`0600`).
-  - **Synchronisation Revolut (OpenBanking DSP2 via Enable Banking)** : connecteur gratuit pour comptes personnels (`services/enablebanking_sync.py`, JWT RS256, génération de clé RSA / certificat X.509 intégrée, authentification OAuth DSP2 90 j, pagination `continuation_key`, gestion `BOOK`/`PDNG` et déclenchement conjoint depuis **« Synchroniser »** et `sync_bank.py`).
+  - Catalogue complet des banques françaises (`cragr` Crédit Agricole avec sélecteur de caisse régionale, `boursorama`, `bp`, `caissedepargne`, `creditmutuel`, `cic`, `bnporibas`, `societegenerale`, `fortuneo`, `lcl`, `hellobank`, **Revolut (OpenBanking DSP2)** + module personnalisé), avec sections distinctes (`[cragr_1]`, `[boursorama_1]`, etc.) dans `./woob_data/backends` (`0600`).
+  - **Synchronisation Revolut (OpenBanking DSP2 via Enable Banking)** : sélectionnable directement depuis la liste des banques sur `/bank-connect` (affichage contextuel de la configuration RSA/OAuth DSP2 90 j, pagination `continuation_key`, gestion `BOOK`/`PDNG` et déclenchement conjoint depuis **« Synchroniser »** et `sync_bank.py`).
   - Isolation complète de la configuration, des modules et des cookies de session dans `./woob_data` (`WOOB_WORKDIR`).
   - Bouton intégré **« Renew Account »** par banque gérant l'authentification forte **DSP2 / SécuriPass** (`AppValidation`) et les codes **OTP/SMS** (`BrowserQuestion`) de manière asynchrone avec renouvellement pour 90 jours.
   - Maintenance intégrée depuis `/bank-connect` (**« Mettre à jour Woob »**, `POST /bank/woob-update`) et script CLI `update_woob.py` (`--skip-pip` supporté).
