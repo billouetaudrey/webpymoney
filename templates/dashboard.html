@@ -72,7 +72,7 @@
           ({{ woob_expired_backends | map(attribute='label') | join(', ') }})
         {% endif %}
       </button>
-      <button type="button" class="btn btn-sm btn-outline-dark" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+      <button type="button" class="btn btn-sm btn-outline-info" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
         <i class="bi bi-filetype-csv me-1"></i>Revolut (.csv)
       </button>
       <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
@@ -237,6 +237,12 @@
             <a href="{{ url_for('dashboard', account_id=acc.id, year=selected_year, month=selected_month) }}" class="btn btn-outline-secondary" title="Filtrer sur ce compte">
               <i class="bi bi-funnel"></i>
             </a>
+            <button type="button" class="btn btn-outline-info js-import-revolut-acc"
+              data-bs-toggle="modal" data-bs-target="#modalImportRevolut"
+              data-account-id="{{ acc.id }}"
+              title="Importer un relevé CSV Revolut sur ce compte">
+              <i class="bi bi-filetype-csv"></i>
+            </button>
             <button type="button" class="btn btn-outline-primary edit-account-btn"
               data-bs-toggle="modal" data-bs-target="#modalEditAccount"
               data-id="{{ acc.id }}"

@@ -192,7 +192,7 @@
       <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
         <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
       </button>
-      <button type="button" class="btn btn-outline-dark btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+      <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
         <i class="bi bi-filetype-csv me-1"></i>Importer Revolut (CSV)
       </button>
       <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
@@ -226,8 +226,11 @@
           <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTransfer">
             <i class="bi bi-arrow-left-right me-1"></i><span class="d-none d-md-inline">Virement</span>
           </button>
-          <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
+          <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none" data-bs-toggle="modal" data-bs-target="#modalImportOfx" title="Importer OFX">
             <i class="bi bi-file-earmark-arrow-up"></i>
+          </button>
+          <button type="button" class="btn btn-outline-info btn-sm d-lg-none" data-bs-toggle="modal" data-bs-target="#modalImportRevolut" title="Importer Revolut CSV">
+            <i class="bi bi-filetype-csv"></i>
           </button>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="themeToggleBtn" title="Basculer thème clair/sombre">
             <i class="bi bi-moon-stars" id="themeToggleIcon"></i>
@@ -302,7 +305,7 @@
           <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
             <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
           </button>
-          <button type="button" class="btn btn-outline-dark btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+          <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
             <i class="bi bi-filetype-csv me-1"></i>Importer Revolut (CSV)
           </button>
           <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
@@ -510,6 +513,9 @@
           <div class="alert alert-info small mb-0">
             <i class="bi bi-info-circle me-1"></i>
             Supporte les relevés des banques françaises en <strong>ISO-8859-1</strong>, <strong>Windows-1252</strong> et <strong>UTF-8</strong>, avec dédoublonnage automatique (FITID) et catégorisation par mots-clés.
+            <div class="mt-1">
+              Relevé <strong>Revolut (.csv)</strong> ? <a href="#" class="alert-link" data-bs-dismiss="modal" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">Ouvrir l'import Revolut CSV</a>.
+            </div>
           </div>
         </div>
         <div class="col-12">
@@ -887,6 +893,19 @@
     };
     bindImportModeToggle("qifModeNew", "qifModeExisting", "qifNewNameGroup", "qifExistingAccountGroup");
     bindImportModeToggle("revModeNew", "revModeExisting", "revNewNameGroup", "revExistingAccountGroup");
+
+    document.querySelectorAll(".js-import-revolut-acc").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const accId = btn.dataset.accountId || "";
+        const revExisting = document.getElementById("revModeExisting");
+        const revSelect = document.getElementById("revExistingSelect");
+        if (accId && revExisting && revSelect) {
+          revExisting.checked = true;
+          revExisting.dispatchEvent(new Event("change"));
+          revSelect.value = accId;
+        }
+      });
+    });
 
     document.querySelectorAll(".edit-account-btn").forEach((btn) => {
       btn.addEventListener("click", () => {

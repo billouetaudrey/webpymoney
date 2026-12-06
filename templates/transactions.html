@@ -16,8 +16,10 @@
       <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
         <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
       </button>
-      <button type="button" class="btn btn-outline-dark btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
-        <i class="bi bi-filetype-csv me-1"></i>Revolut (CSV)
+      <button type="button" class="btn btn-outline-info btn-sm {% if filters.account_id %}js-import-revolut-acc{% endif %}"
+        {% if filters.account_id %}data-account-id="{{ filters.account_id }}"{% endif %}
+        data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+        <i class="bi bi-filetype-csv me-1"></i>Importer CSV (Revolut)
       </button>
       <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
         <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (QIF)
