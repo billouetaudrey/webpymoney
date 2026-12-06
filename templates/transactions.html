@@ -16,6 +16,9 @@
       <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
         <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
       </button>
+      <button type="button" class="btn btn-outline-dark btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+        <i class="bi bi-filetype-csv me-1"></i>Revolut (CSV)
+      </button>
       <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
         <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (QIF)
       </button>
@@ -180,6 +183,8 @@
               <span class="badge text-bg-info">OFX</span>
             {% elif tx.source == 'woob' %}
               <span class="badge text-bg-success">Woob</span>
+            {% elif tx.source == 'csv' %}
+              <span class="badge text-bg-dark">CSV</span>
             {% elif tx.source == 'recurring' %}
               <span class="badge text-bg-primary">Mensualité</span>
             {% elif tx.source == 'transfer' %}
@@ -433,6 +438,7 @@
       const labels = {
         woob: "Woob",
         ofx: "OFX",
+        csv: "CSV",
         recurring: "Mensualité",
         transfer: "Virement",
         manual: "Manuel"

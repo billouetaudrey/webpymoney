@@ -387,7 +387,7 @@ def merge_transactions_pair(
 
     primary_payee = (primary["payee"] or "").strip()
     secondary_payee = (secondary["payee"] or "").strip()
-    primary_is_bank = primary["source"] in ("woob", "ofx") or bool(primary["fitid"])
+    primary_is_bank = primary["source"] in ("woob", "ofx", "csv") or bool(primary["fitid"])
     secondary_is_manual = secondary["source"] in ("manual", "recurring") and not secondary["fitid"]
 
     extra_label = ""

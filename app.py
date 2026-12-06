@@ -39,6 +39,7 @@ from database import (
 from services.ofx_importer import import_ofx_file
 from services.qif_importer import import_qif_file
 from services.reconciliation import merge_transactions_pair
+from services.revolut_csv_importer import import_revolut_csv_file
 from services.recurring_io import (
     export_recurring_csv,
     generate_recurring_template_csv,
@@ -2055,6 +2056,70 @@ def create_app(db_path: str | None = None) -> Flask:
         if result.primary_account_id:
             return redirect(url_for("transactions", account_id=result.primary_account_id))
         return redirect(url_for("dashboard"))
+
+    @app.route("/transactions/import-revolut", methods=["POST"])
+    def import_revolut_route():
+        uploaded = request.files.get("revolut_file")
+        import_mode = request.form.get("import_mode") or "new"
+        target_account_id = _safe_int(request.form.get("account_id"))
+        custom_account_name = (request.form.get("account_name") or "").strip() or None
+        target_currency = (request.form.get("currency") or "EUR").strip().upper()
+        include_pending = "include_pending" in request.form
+        smart_reconcile = "smart_reconcile" in request.form
+
+        if import_mode == "existing" and not target_account_id:
+            flash("Veuillez sélectionner le compte de destination ou créer un compte Revolut.", "danger")
+            return _safe_redirect("transactions")
+
+        if not uploaded or not uploaded.filename:
+            flash("Veuillez sélectionner un fichier relevé Revolut (.csv).", "danger")
+            return _safe_redirect("transactions")
+
+        raw_bytes = uploaded.read()
+        if not raw_bytes:
+            flash("Le fichier CSV Revolut envoyé est vide.", "danger")
+            return _safe_redirect("transactions")
+
+        try:
+            with db_session(app.config["DATABASE"]) as conn:
+                result = import_revolut_csv_file(
+                    conn=conn,
+                    raw_bytes=raw_bytes,
+                    filename=uploaded.filename,
+                    import_mode=import_mode,
+                    target_account_id=target_account_id,
+                    custom_account_name=custom_account_name,
+                    target_currency=target_currency,
+                    include_pending=include_pending,
+                    smart_reconcile=smart_reconcile,
+                )
+        except Exception as exc:
+            flash(f"Erreur lors de l'importation du relevé Revolut CSV : {exc}", "danger")
+            return _safe_redirect("transactions")
+
+        parts = [
+            f"Compte : {result.account_name}" + (" (créé)" if result.account_created else ""),
+            f"{result.imported_count} nouvelle(s) opération(s)",
+            f"{result.skipped_count} doublon(s) ignoré(s)",
+        ]
+        if result.reconciled_existing_count:
+            parts.append(f"{result.reconciled_existing_count} rapprochée(s)/fusionnée(s)")
+        if result.advanced_recurring_count:
+            parts.append(f"{result.advanced_recurring_count} mensualité(s) avancée(s)")
+        if result.ignored_state_count:
+            parts.append(f"{result.ignored_state_count} annulée(s)/refusée(s) écartée(s)")
+        if result.ignored_currency_count:
+            parts.append(f"{result.ignored_currency_count} autre(s) devise(s) ignorée(s)")
+        if result.opening_balance is not None:
+            parts.append(f"Solde initial : {format_eur(result.opening_balance)}")
+        if result.statement_balance is not None:
+            parts.append(f"Solde relevé : {format_eur(result.statement_balance)}")
+
+        flash(
+            f"Import Revolut CSV terminé ({result.encoding_detected}) — " + " · ".join(parts) + ".",
+            "success" if (result.imported_count > 0 or result.reconciled_existing_count > 0 or result.account_created) else "info",
+        )
+        return redirect(url_for("transactions", account_id=result.account_id))
 
     # ------------------------------------------------------------------
     # Woob Banking Synchronization & DSP2 Renewal ("Renew Account")

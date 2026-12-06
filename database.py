@@ -137,7 +137,7 @@ def init_db(db_path: str | None = None) -> None:
                 amount REAL NOT NULL,
                 fitid TEXT,
                 source TEXT NOT NULL DEFAULT 'manual'
-                    CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob')),
+                    CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob', 'csv')),
                 is_reconciled INTEGER NOT NULL DEFAULT 0,
                 is_transfer INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -290,7 +290,7 @@ def init_db(db_path: str | None = None) -> None:
         tx_ddl_row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'"
         ).fetchone()
-        if tx_ddl_row and tx_ddl_row["sql"] and "'woob'" not in tx_ddl_row["sql"]:
+        if tx_ddl_row and tx_ddl_row["sql"] and ("'woob'" not in tx_ddl_row["sql"] or "'csv'" not in tx_ddl_row["sql"]):
             conn.commit()
             conn.execute("PRAGMA foreign_keys = OFF;")
             conn.executescript(
@@ -308,7 +308,7 @@ def init_db(db_path: str | None = None) -> None:
                     amount REAL NOT NULL,
                     fitid TEXT,
                     source TEXT NOT NULL DEFAULT 'manual'
-                        CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob')),
+                        CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob', 'csv')),
                     is_reconciled INTEGER NOT NULL DEFAULT 0,
                     is_transfer INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -540,6 +540,13 @@ def is_internal_transfer_label(payee: str, memo: str = "") -> bool:
         "depuis compte epargne",
         "macsf-epar",
         "cumul epargne",
+        "to vault",
+        "from vault",
+        "to pocket",
+        "from pocket",
+        "pocket withdrawal",
+        "vers coffre",
+        "depuis coffre",
     )
     if any(phrase in combined for phrase in explicit_phrases):
         return True

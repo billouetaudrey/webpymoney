@@ -18,6 +18,7 @@
 
       <p class="small text-body-secondary">
         Les identifiants sont stockés localement dans <code>./woob_data/backends</code> (permissions <code>0600</code>). Chaque banque reçoit une section unique (<code>cragr_1</code>, <code>boursorama_1</code>, etc.).
+        Pour <strong>Revolut</strong>, utilisez l'<a href="#" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">import relevé CSV Revolut</a>.
       </p>
 
       <form method="post" action="{{ url_for('bank_configure') }}" id="bankConfigureForm" class="row g-3">

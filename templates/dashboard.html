@@ -72,6 +72,9 @@
           ({{ woob_expired_backends | map(attribute='label') | join(', ') }})
         {% endif %}
       </button>
+      <button type="button" class="btn btn-sm btn-outline-dark" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+        <i class="bi bi-filetype-csv me-1"></i>Revolut (.csv)
+      </button>
       <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalImportQif">
         <i class="bi bi-box-arrow-in-down me-1"></i>Importer Money (.qif)
       </button>

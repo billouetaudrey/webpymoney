@@ -192,6 +192,9 @@
       <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
         <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
       </button>
+      <button type="button" class="btn btn-outline-dark btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+        <i class="bi bi-filetype-csv me-1"></i>Importer Revolut (CSV)
+      </button>
       <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
         <i class="bi bi-filetype-raw me-1"></i>Importer depuis Money (QIF)
       </button>
@@ -298,6 +301,9 @@
         <div class="pt-3 mt-auto d-grid gap-2">
           <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportOfx">
             <i class="bi bi-file-earmark-arrow-up me-1"></i>Importer un relevé OFX
+          </button>
+          <button type="button" class="btn btn-outline-dark btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportRevolut">
+            <i class="bi bi-filetype-csv me-1"></i>Importer Revolut (CSV)
           </button>
           <button type="button" class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalImportQif">
             <i class="bi bi-box-arrow-in-down me-1"></i>Importer depuis Money (QIF)
@@ -605,6 +611,82 @@
   </div>
 </div>
 
+<!-- Modal: Import Revolut CSV -->
+<div class="modal fade" id="modalImportRevolut" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{{ url_for('import_revolut_route') }}" enctype="multipart/form-data">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-filetype-csv me-2 text-primary"></i>Importer un relevé Revolut (CSV)</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <input type="hidden" name="edit_modal_submitted" value="1">
+        <div class="col-12">
+          <div class="alert alert-info small mb-0">
+            <i class="bi bi-info-circle me-1"></i>
+            Compatible avec les relevés CSV <strong>Revolut</strong> (FR/EN, séparateur virgule ou point-virgule). Les opérations annulées/refusées sont écartées, le solde initial est calculé si le compte est nouveau, et les virements Crédit Agricole ↔ Revolut sont automatiquement détectés.
+          </div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Destination *</label>
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="import_mode" id="revModeNew" value="new" checked>
+            <label class="form-check-label" for="revModeNew">
+              Créer ou réutiliser automatiquement un compte « Revolut »
+            </label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="import_mode" id="revModeExisting" value="existing" {% if not nav_accounts %}disabled{% endif %}>
+            <label class="form-check-label" for="revModeExisting">
+              Importer dans un compte existant
+            </label>
+          </div>
+        </div>
+        <div class="col-12" id="revNewNameGroup">
+          <label class="form-label">Nom du compte Revolut (optionnel)</label>
+          <input type="text" name="account_name" class="form-control" placeholder="Revolut">
+        </div>
+        <div class="col-12 d-none" id="revExistingAccountGroup">
+          <label class="form-label">Compte existant *</label>
+          <select name="account_id" id="revExistingSelect" class="form-select">
+            {% for acc in nav_accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }} ({{ acc.bank_name or account_type_labels.get(acc.account_type, '') }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Devise à importer</label>
+          <select name="currency" class="form-select">
+            <option value="EUR" selected>EUR (€) uniquement</option>
+            <option value="USD">USD ($) uniquement</option>
+            <option value="GBP">GBP (£) uniquement</option>
+            <option value="CHF">CHF uniquement</option>
+            <option value="ALL">Toutes devises</option>
+          </select>
+        </div>
+        <div class="col-md-6 d-flex flex-column justify-content-end gap-1">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="include_pending" id="revIncludePending" checked>
+            <label class="form-check-label small" for="revIncludePending">Inclure les opérations en attente</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="smart_reconcile" id="revSmartReconcile" checked>
+            <label class="form-check-label small" for="revSmartReconcile">Rapprochement intelligent</label>
+          </div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Fichier CSV Revolut *</label>
+          <input type="file" name="revolut_file" class="form-control" accept=".csv,.CSV,.txt" required>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">Importer Revolut</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Modal: Edit / Rename Account (available globally) -->
 <div class="modal fade" id="modalEditAccount" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog">
@@ -788,21 +870,23 @@
       });
     }
 
-    const qifModeNew = document.getElementById("qifModeNew");
-    const qifModeExisting = document.getElementById("qifModeExisting");
-    const qifNewNameGroup = document.getElementById("qifNewNameGroup");
-    const qifExistingGroup = document.getElementById("qifExistingAccountGroup");
-    const syncQifMode = () => {
-      if (!qifModeNew || !qifModeExisting) return;
-      const isNew = qifModeNew.checked;
-      qifNewNameGroup.classList.toggle("d-none", !isNew);
-      qifExistingGroup.classList.toggle("d-none", isNew);
+    const bindImportModeToggle = (newRadioId, existingRadioId, newGroupId, existingGroupId) => {
+      const newRadio = document.getElementById(newRadioId);
+      const existingRadio = document.getElementById(existingRadioId);
+      const newGroup = document.getElementById(newGroupId);
+      const existingGroup = document.getElementById(existingGroupId);
+      if (!newRadio || !existingRadio || !newGroup || !existingGroup) return;
+      const sync = () => {
+        const isNew = newRadio.checked;
+        newGroup.classList.toggle("d-none", !isNew);
+        existingGroup.classList.toggle("d-none", isNew);
+      };
+      newRadio.addEventListener("change", sync);
+      existingRadio.addEventListener("change", sync);
+      sync();
     };
-    if (qifModeNew && qifModeExisting) {
-      qifModeNew.addEventListener("change", syncQifMode);
-      qifModeExisting.addEventListener("change", syncQifMode);
-      syncQifMode();
-    }
+    bindImportModeToggle("qifModeNew", "qifModeExisting", "qifNewNameGroup", "qifExistingAccountGroup");
+    bindImportModeToggle("revModeNew", "revModeExisting", "revNewNameGroup", "revExistingAccountGroup");
 
     document.querySelectorAll(".edit-account-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
