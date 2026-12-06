@@ -547,6 +547,11 @@ def is_internal_transfer_label(payee: str, memo: str = "") -> bool:
         "pocket withdrawal",
         "vers coffre",
         "depuis coffre",
+        "depot sur compte booste",
+        "retrait depuis compte booste",
+        "retrait de compte booste",
+        "vers compte booste",
+        "depuis compte booste",
     )
     if any(phrase in combined for phrase in explicit_phrases):
         return True

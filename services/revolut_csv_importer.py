@@ -135,6 +135,22 @@ def _parse_csv_number(raw: Any) -> float | None:
         return None
 
 
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "janv": 1, "janvier": 1, "january": 1,
+    "feb": 2, "fev": 2, "fevr": 2, "fevrier": 2, "february": 2,
+    "mar": 3, "mars": 3, "march": 3,
+    "apr": 4, "avr": 4, "avril": 4, "april": 4,
+    "may": 5, "mai": 5,
+    "jun": 6, "juin": 6, "june": 6,
+    "jul": 7, "juil": 7, "juill": 7, "juillet": 7, "july": 7,
+    "aug": 8, "aou": 8, "aout": 8, "august": 8,
+    "sep": 9, "sept": 9, "septembre": 9, "september": 9,
+    "oct": 10, "octobre": 10, "october": 10,
+    "nov": 11, "novembre": 11, "november": 11,
+    "dec": 12, "decembre": 12, "december": 12,
+}
+
+
 def _parse_revolut_datetime(raw: Any) -> tuple[str | None, str]:
     """Parse Revolut date/timestamp into (YYYY-MM-DD, sortable timestamp string)."""
     text = str(raw or "").strip()
@@ -147,6 +163,22 @@ def _parse_revolut_datetime(raw: Any) -> tuple[str | None, str]:
         d_str = f"{iso_m.group(1)}-{iso_m.group(2)}-{iso_m.group(3)}"
         t_str = iso_m.group(4) or "00:00:00"
         return d_str, f"{d_str} {t_str}"
+
+    # French/English textual month dates: "21 avr. 2025", "1 déc. 2026", "21 Apr 2025 14:10:00"
+    norm_text = _norm_token(text).replace(".", "")
+    fr_m = re.match(r"^(\d{1,2})\s+([a-z]+)\s+(\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?$", norm_text)
+    if fr_m:
+        day_i = int(fr_m.group(1))
+        mon_i = _MONTH_MAP.get(fr_m.group(2))
+        yr_i = int(fr_m.group(3))
+        if mon_i:
+            try:
+                d_str = datetime(yr_i, mon_i, day_i).strftime("%Y-%m-%d")
+                t_raw = fr_m.group(4) or "00:00:00"
+                t_str = f"{t_raw}:00" if len(t_raw) == 5 else t_raw
+                return d_str, f"{d_str} {t_str}"
+            except ValueError:
+                pass
 
     formats = (
         "%d/%m/%Y %H:%M:%S",
@@ -190,6 +222,16 @@ def _map_headers(headers: list[str]) -> dict[str, int]:
         "currency": {"currency", "devise"},
         "state": {"state", "etat", "statut"},
         "balance": {"balance", "solde"},
+        "paid_in": {"argent entrant", "money in", "entree", "credit"},
+        "paid_out": {"argent sortant", "money out", "sortie", "debit"},
+        "interest_rate": {
+            "taux d'interet brut",
+            "taux d interet brut",
+            "taux d'interet",
+            "taux d interet",
+            "gross interest rate",
+            "interest rate",
+        },
     }
     for idx, raw_h in enumerate(headers):
         norm = _norm_token(raw_h)
@@ -210,9 +252,20 @@ def _map_headers(headers: list[str]) -> dict[str, int]:
     if not (has_date and has_amount and "description" in col_map):
         raise ValueError(
             "Colonnes Revolut CSV non reconnues. Exportez le relevé CSV depuis Revolut "
-            "(colonnes attendues : Date, Description, Montant / Amount, Devise, État, Solde)."
+            "(courant ou épargne : Date, Description, Montant / Argent entrant / Argent sortant, Solde)."
         )
     return col_map
+
+
+def _infer_currency_from_cells(*cells: str, fallback: str = "EUR") -> str:
+    joined = " ".join(c for c in cells if c)
+    if "€" in joined:
+        return "EUR"
+    if "£" in joined:
+        return "GBP"
+    if "$" in joined:
+        return "USD"
+    return fallback
 
 
 def _resolve_revolut_account(
@@ -223,6 +276,7 @@ def _resolve_revolut_account(
     custom_account_name: str | None,
     currency: str,
     filename: str,
+    is_savings: bool = False,
 ) -> tuple[int, str, bool]:
     """Return (account_id, account_name, was_created) for a Revolut CSV import."""
     if import_mode == "existing" and target_account_id:
@@ -237,6 +291,8 @@ def _resolve_revolut_account(
     clean_custom = (custom_account_name or "").strip()
     if clean_custom:
         wanted_name = clean_custom
+    elif is_savings:
+        wanted_name = f"Revolut Épargne ({currency})" if currency and currency != "EUR" else "Revolut Épargne"
     else:
         wanted_name = f"Revolut ({currency})" if currency and currency != "EUR" else "Revolut"
 
@@ -247,12 +303,14 @@ def _resolve_revolut_account(
     if existing:
         return int(existing["id"]), str(existing["name"]), False
 
+    acc_type = "savings" if is_savings else "checking"
+    acc_color = "#198754" if is_savings else "#0075eb"
     cursor = conn.execute(
         """
         INSERT INTO accounts (name, bank_name, account_number, account_type, currency, initial_balance, color)
-        VALUES (?, 'Revolut', '', 'checking', ?, 0.0, '#0075eb')
+        VALUES (?, 'Revolut', '', ?, ?, 0.0, ?)
         """,
-        (wanted_name, currency or "EUR"),
+        (wanted_name, acc_type, currency or "EUR", acc_color),
     )
     return int(cursor.lastrowid), wanted_name, True
 
@@ -292,12 +350,19 @@ def import_revolut_csv_file(
     ignored_state_count = 0
     ignored_currency_count = 0
     seen_fp_counts: dict[str, int] = {}
+    is_savings_csv = "interest_rate" in col_map or "savings" in (filename or "").lower()
 
     for row_idx, row in enumerate(reader, start=1):
         if not any(cell.strip() for cell in row):
             continue
 
-        row_currency = _cell(row, "currency").upper() or clean_target_currency
+        row_currency = _cell(row, "currency").upper() or _infer_currency_from_cells(
+            _cell(row, "amount"),
+            _cell(row, "paid_in"),
+            _cell(row, "paid_out"),
+            _cell(row, "balance"),
+            fallback=(clean_target_currency if clean_target_currency != "ALL" else "EUR"),
+        )
         if clean_target_currency != "ALL" and row_currency != clean_target_currency:
             ignored_currency_count += 1
             continue
@@ -343,14 +408,19 @@ def import_revolut_csv_file(
 
         tx_type = _cell(row, "type")
         product = _cell(row, "product")
+        interest_rate = _cell(row, "interest_rate")
         description = _cell(row, "description") or tx_type or "Opération Revolut"
         balance_val = _parse_csv_number(_cell(row, "balance"))
 
         memo_parts = []
         if tx_type:
             memo_parts.append(f"Revolut · {tx_type}")
+        elif is_savings_csv:
+            memo_parts.append("Revolut Épargne")
         if product and _norm_token(product) not in ("current", "actuel"):
             memo_parts.append(product)
+        if interest_rate:
+            memo_parts.append(f"Taux : {interest_rate}")
         if abs(fee_val) >= 0.005:
             memo_parts.append(f"Frais : {abs(fee_val):.2f} {row_currency}")
         memo = " · ".join(memo_parts)
@@ -397,6 +467,7 @@ def import_revolut_csv_file(
         custom_account_name=custom_account_name,
         currency=clean_target_currency if clean_target_currency != "ALL" else "EUR",
         filename=filename,
+        is_savings=is_savings_csv,
     )
 
     # Sort chronologically ascending so initial/ending balance computation matches CSV order
