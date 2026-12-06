@@ -693,17 +693,42 @@ def _is_auth_exception(exc: BaseException) -> bool:
     )
 
 
+def _describe_single_exception(err: BaseException) -> str:
+    """Format one Woob exception into a non-empty user-facing French diagnostic message."""
+    raw = str(err).strip()
+    if raw:
+        return raw
+    if isinstance(err, BrowserIncorrectPassword):
+        return (
+            "Identifiant ou code personnel refusé par la banque (BrowserIncorrectPassword). "
+            "Si vos identifiants sont corrects, connectez-vous une fois sur l'espace client web "
+            "de votre banque pour lever un éventuel captcha ou blocage temporaire."
+        )
+    if isinstance(err, AppValidationExpired):
+        return "Demande d'authentification forte (SécuriPass) expirée."
+    if isinstance(err, AppValidationCancelled):
+        return "Demande d'authentification forte (SécuriPass) annulée."
+    if isinstance(err, ActionNeeded):
+        return "Action requise sur votre espace client bancaire en ligne (validation DSP2 / captcha)."
+    if isinstance(err, (AppValidation, DecoupledValidation, NeedInteractiveFor2FA)):
+        return "Authentification forte (DSP2 / SécuriPass) requise."
+    return f"Erreur bancaire ({type(err).__name__})"
+
+
 def _extract_error_message(exc: BaseException) -> str:
-    """Extract a readable message from Woob exceptions or CallErrors."""
+    """Extract a readable non-empty message from Woob exceptions or CallErrors."""
     errors = getattr(exc, "errors", None)
     if errors:
         msgs = []
         for item in errors:
             err = item[1] if isinstance(item, (tuple, list)) and len(item) >= 2 else item
-            msgs.append(str(err))
+            if isinstance(err, BaseException):
+                msgs.append(_describe_single_exception(err))
+            elif str(err).strip():
+                msgs.append(str(err).strip())
         if msgs:
             return " | ".join(msgs)
-    return str(exc)
+    return _describe_single_exception(exc)
 
 
 def _iter_account_transactions_ordered(backend: Module, acc: Any) -> list[tuple[Any, bool]]:
@@ -990,7 +1015,9 @@ def sync_all_accounts(db_path: str | None = None, backend_name: str | None = Non
                     """
                     UPDATE accounts
                     SET sync_status = ?, sync_error = ?
-                    WHERE woob_account_id IS NOT NULL AND is_archived = 0
+                    WHERE woob_account_id IS NOT NULL
+                      AND (woob_backend_name IS NULL OR woob_backend_name != 'enablebanking')
+                      AND is_archived = 0
                     """,
                     (status, err_msg),
                 )
@@ -1252,7 +1279,9 @@ class RenewalManager:
                             """
                             UPDATE accounts
                             SET sync_status = 'expired', sync_error = ?
-                            WHERE woob_account_id IS NOT NULL AND is_archived = 0
+                            WHERE woob_account_id IS NOT NULL
+                              AND (woob_backend_name IS NULL OR woob_backend_name != 'enablebanking')
+                              AND is_archived = 0
                             """,
                             (err_msg,),
                         )
