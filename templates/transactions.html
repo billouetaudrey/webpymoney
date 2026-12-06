@@ -199,7 +199,6 @@
             {{ tx.amount | eur(true) }}
           </td>
           <td class="text-end text-nowrap">
-            {% if tx.source != 'transfer' %}
             <button type="button" class="btn btn-sm btn-outline-primary make-rec-btn"
               data-bs-toggle="modal" data-bs-target="#modalMakeRecurring"
               data-id="{{ tx.id }}"
@@ -210,9 +209,13 @@
               data-memo="{{ tx.memo }}"
               data-sign="{% if tx.amount >= 0 %}income{% else %}expense{% endif %}"
               data-amount="{{ '%.2f'|format(tx.amount|abs) }}"
-              title="Mensualiser cette opération">
+              data-is-transfer="{{ 1 if (tx.source == 'transfer' or tx.is_transfer or tx.transfer_group_id) else 0 }}"
+              data-peer-account="{{ tx.peer_account_id or tx.guessed_peer_account_id or '' }}"
+              data-peer-id="{{ tx.peer_tx_id or '' }}"
+              title="Mensualiser / rendre récurrent">
               <i class="bi bi-arrow-repeat"></i>
             </button>
+            {% if tx.source != 'transfer' %}
             <button type="button" class="btn btn-sm btn-outline-secondary edit-tx-btn"
               data-bs-toggle="modal" data-bs-target="#modalEditTransaction"
               data-id="{{ tx.id }}"
@@ -403,6 +406,7 @@
   <div class="modal-dialog">
     <form class="modal-content" id="makeRecForm" method="post">
       <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+      <input type="hidden" name="peer_tx_id" id="makeRecPeerTxId">
       <div class="modal-header">
         <h5 class="modal-title"><i class="bi bi-arrow-repeat me-2 text-primary"></i>Mensualiser l'opération</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -413,32 +417,57 @@
           <select name="tx_sign" id="makeRecSign" class="form-select">
             <option value="expense">Dépense récurrente (-)</option>
             <option value="income">Revenu récurrent (+)</option>
+            <option value="transfer">Virement entre comptes (↔)</option>
           </select>
         </div>
         <div class="col-md-6">
           <label class="form-label">Montant (€) *</label>
           <input type="text" name="amount" id="makeRecAmount" class="form-control" required>
         </div>
-        <div class="col-12">
-          <label class="form-label">Libellé / Tiers *</label>
-          <input type="text" name="payee" id="makeRecPayee" class="form-control" required>
+        <div class="col-12" id="makeRecStandardFields">
+          <div class="row g-3">
+            <div class="col-12">
+              <label class="form-label">Libellé / Tiers *</label>
+              <input type="text" name="payee" id="makeRecPayee" class="form-control" required>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">Compte *</label>
+              <select name="account_id" id="makeRecAccount" class="form-select" required>
+                {% for acc in accounts %}
+                  <option value="{{ acc.id }}">{{ acc.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">Catégorie</label>
+              <select name="category_id" id="makeRecCategory" class="form-select">
+                <option value="">-- Non catégorisé --</option>
+                {% for cat in categories %}
+                  <option value="{{ cat.id }}">{{ cat.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
         </div>
-        <div class="col-md-6">
-          <label class="form-label">Compte *</label>
-          <select name="account_id" id="makeRecAccount" class="form-select" required>
-            {% for acc in accounts %}
-              <option value="{{ acc.id }}">{{ acc.name }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="col-md-6">
-          <label class="form-label">Catégorie</label>
-          <select name="category_id" id="makeRecCategory" class="form-select">
-            <option value="">-- Non catégorisé --</option>
-            {% for cat in categories %}
-              <option value="{{ cat.id }}">{{ cat.name }}</option>
-            {% endfor %}
-          </select>
+        <div class="col-12 d-none" id="makeRecTransferFields">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label">Compte depuis *</label>
+              <select name="from_account_id" id="makeRecFromAccount" class="form-select">
+                {% for acc in accounts %}
+                  <option value="{{ acc.id }}">{{ acc.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">Compte vers *</label>
+              <select name="to_account_id" id="makeRecToAccount" class="form-select">
+                {% for acc in accounts %}
+                  <option value="{{ acc.id }}" {% if loop.index == 2 %}selected{% endif %}>{{ acc.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
         </div>
         <div class="col-md-4">
           <label class="form-label">Fréquence *</label>
@@ -473,8 +502,8 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
-        <button type="submit" class="btn btn-primary">
-          <i class="bi bi-arrow-repeat me-1"></i>Créer la mensualité
+        <button type="submit" class="btn btn-primary" id="makeRecSubmitBtn">
+          <i class="bi bi-arrow-repeat me-1"></i><span id="makeRecSubmitLabel">Créer la mensualité</span>
         </button>
       </div>
     </form>
@@ -534,20 +563,65 @@
       });
     }
 
+    const makeRecSignEl = document.getElementById("makeRecSign");
+    const makeRecStdFields = document.getElementById("makeRecStandardFields");
+    const makeRecTrFields = document.getElementById("makeRecTransferFields");
+    const makeRecPayeeEl = document.getElementById("makeRecPayee");
+    const makeRecAccountEl = document.getElementById("makeRecAccount");
+    const makeRecFromEl = document.getElementById("makeRecFromAccount");
+    const makeRecToEl = document.getElementById("makeRecToAccount");
+    const makeRecSubmitLabel = document.getElementById("makeRecSubmitLabel");
+
+    function syncMakeRecType() {
+      if (!makeRecSignEl) return;
+      const isTr = makeRecSignEl.value === "transfer";
+      if (makeRecStdFields) makeRecStdFields.classList.toggle("d-none", isTr);
+      if (makeRecTrFields) makeRecTrFields.classList.toggle("d-none", !isTr);
+      if (makeRecPayeeEl) makeRecPayeeEl.required = !isTr;
+      if (makeRecAccountEl) makeRecAccountEl.required = !isTr;
+      if (makeRecFromEl) makeRecFromEl.required = isTr;
+      if (makeRecToEl) makeRecToEl.required = isTr;
+      if (makeRecSubmitLabel) {
+        makeRecSubmitLabel.textContent = isTr ? "Créer le virement récurrent" : "Créer la mensualité";
+      }
+    }
+
+    if (makeRecSignEl) {
+      makeRecSignEl.addEventListener("change", syncMakeRecType);
+    }
+
     document.querySelectorAll(".make-rec-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const d = btn.dataset;
         makeRecDateEditedManually = false;
         document.getElementById("makeRecForm").action = `/transactions/${d.id}/make-recurring`;
+        document.getElementById("makeRecPeerTxId").value = d.peerId || "";
         document.getElementById("makeRecAccount").value = d.account;
         document.getElementById("makeRecCategory").value = d.category || "";
         document.getElementById("makeRecPayee").value = d.payee || "";
         document.getElementById("makeRecMemo").value = d.memo || "";
-        document.getElementById("makeRecSign").value = d.sign || "expense";
         document.getElementById("makeRecAmount").value = d.amount || "";
         document.getElementById("makeRecEndDate").value = "";
         document.getElementById("makeRecAutoCreate").checked = true;
         document.getElementById("makeRecLinkSource").checked = true;
+
+        if (makeRecFromEl && makeRecToEl) {
+          const allIds = Array.from(makeRecToEl.options).map((o) => o.value);
+          const fallbackOther = allIds.find((id) => id !== d.account) || d.account;
+          const peerAcc = (d.peerAccount && allIds.includes(d.peerAccount)) ? d.peerAccount : fallbackOther;
+          if (d.sign === "income") {
+            makeRecFromEl.value = peerAcc;
+            makeRecToEl.value = d.account;
+          } else {
+            makeRecFromEl.value = d.account;
+            makeRecToEl.value = peerAcc;
+          }
+        }
+
+        if (makeRecSignEl) {
+          makeRecSignEl.value = d.isTransfer === "1" ? "transfer" : (d.sign || "expense");
+          syncMakeRecType();
+        }
         if (makeRecFreqEl && makeRecStartEl) {
           makeRecFreqEl.value = "monthly";
           makeRecFreqEl.dataset.sourceDate = d.date || "";

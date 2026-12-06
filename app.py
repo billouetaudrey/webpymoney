@@ -1716,7 +1716,25 @@ def create_app(db_path: str | None = None) -> Flask:
                     COALESCE(c.name, 'Non catégorisé') AS category_name,
                     COALESCE(c.color, '#6c757d') AS category_color,
                     COALESCE(c.icon, 'bi-tag') AS category_icon,
-                    COALESCE(c.type, 'expense') AS category_type
+                    COALESCE(c.type, 'expense') AS category_type,
+                    (
+                        SELECT pt.account_id
+                        FROM transactions pt
+                        WHERE pt.transfer_group_id = t.transfer_group_id
+                          AND t.transfer_group_id IS NOT NULL
+                          AND t.transfer_group_id != ''
+                          AND pt.id != t.id
+                        LIMIT 1
+                    ) AS peer_account_id,
+                    (
+                        SELECT pt.id
+                        FROM transactions pt
+                        WHERE pt.transfer_group_id = t.transfer_group_id
+                          AND t.transfer_group_id IS NOT NULL
+                          AND t.transfer_group_id != ''
+                          AND pt.id != t.id
+                        LIMIT 1
+                    ) AS peer_tx_id
                 FROM transactions t
                 JOIN accounts a ON a.id = t.account_id
                 LEFT JOIN categories c ON c.id = t.category_id
@@ -1729,6 +1747,25 @@ def create_app(db_path: str | None = None) -> Flask:
             tx_list = [dict(r) for r in rows]
 
             accounts = get_accounts_with_balances(conn, include_archived=False)
+            other_acc_tokens = [
+                (int(a["id"]), a["name"].strip().lower())
+                for a in accounts
+                if len(a["name"].strip()) >= 2
+            ]
+            for tx in tx_list:
+                if tx.get("peer_account_id"):
+                    tx["guessed_peer_account_id"] = tx["peer_account_id"]
+                    continue
+                haystack = f"{tx.get('payee') or ''} {tx.get('memo') or ''}".lower()
+                guessed = None
+                for aid, token in other_acc_tokens:
+                    if aid == int(tx["account_id"]):
+                        continue
+                    if token in haystack:
+                        guessed = aid
+                        break
+                tx["guessed_peer_account_id"] = guessed
+
             categories = get_categories(conn)
             imports = conn.execute(
                 """
@@ -1807,6 +1844,133 @@ def create_app(db_path: str | None = None) -> Flask:
         flash(f"Opération « {payee} » enregistrée.", "success")
         return _safe_redirect("transactions")
 
+    def _create_recurring_transfer_pair(
+        conn: sqlite3.Connection,
+        *,
+        from_account_id: int,
+        to_account_id: int,
+        src_name: str,
+        dst_name: str,
+        cat_id: int | None,
+        amount: float,
+        memo: str,
+        frequency: str,
+        start_dt: date,
+        end_date_str: str | None,
+        auto_create: int,
+        link_source_tx: bool,
+        source_tx_id: int | None,
+        peer_tx_id: int | None,
+    ) -> tuple[int, int]:
+        """Create two paired recurring rules for an inter-account transfer."""
+        start_iso = start_dt.isoformat()
+        day_of_month = start_dt.day
+        rec_group_id = uuid.uuid4().hex[:16]
+
+        cur_out = conn.execute(
+            """
+            INSERT INTO recurring_transactions (
+                account_id, category_id, transfer_group_id, payee, memo, amount,
+                frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                from_account_id,
+                cat_id,
+                rec_group_id,
+                f"Virement vers {dst_name}",
+                memo,
+                -amount,
+                frequency,
+                day_of_month,
+                start_iso,
+                end_date_str,
+                start_iso,
+                auto_create,
+            ),
+        )
+        out_rule_id = int(cur_out.lastrowid)
+
+        cur_in = conn.execute(
+            """
+            INSERT INTO recurring_transactions (
+                account_id, category_id, transfer_group_id, payee, memo, amount,
+                frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                to_account_id,
+                cat_id,
+                rec_group_id,
+                f"Virement depuis {src_name}",
+                memo,
+                amount,
+                frequency,
+                day_of_month,
+                start_iso,
+                end_date_str,
+                start_iso,
+                auto_create,
+            ),
+        )
+        in_rule_id = int(cur_in.lastrowid)
+
+        if link_source_tx and source_tx_id:
+            src_tx = conn.execute(
+                "SELECT id, account_id, date, amount, recurring_id, transfer_group_id FROM transactions WHERE id = ?",
+                (source_tx_id,),
+            ).fetchone()
+            candidates: list[sqlite3.Row] = []
+            if src_tx:
+                candidates.append(src_tx)
+                if peer_tx_id and peer_tx_id != source_tx_id:
+                    peer_row = conn.execute(
+                        "SELECT id, account_id, date, amount, recurring_id FROM transactions WHERE id = ?",
+                        (peer_tx_id,),
+                    ).fetchone()
+                    if peer_row:
+                        candidates.append(peer_row)
+                elif src_tx["transfer_group_id"]:
+                    peer_row = conn.execute(
+                        "SELECT id, account_id, date, amount, recurring_id FROM transactions WHERE transfer_group_id = ? AND id != ? LIMIT 1",
+                        (src_tx["transfer_group_id"], source_tx_id),
+                    ).fetchone()
+                    if peer_row:
+                        candidates.append(peer_row)
+
+            for cand in candidates:
+                c_acc = int(cand["account_id"])
+                c_amt = float(cand["amount"])
+                target_rule_id = None
+                if c_acc == from_account_id and c_amt < 0:
+                    target_rule_id = out_rule_id
+                elif c_acc == to_account_id and c_amt >= 0:
+                    target_rule_id = in_rule_id
+                if target_rule_id is None:
+                    continue
+                if not cand["recurring_id"]:
+                    conflict = conn.execute(
+                        "SELECT id FROM transactions WHERE recurring_id = ? AND date = ?",
+                        (target_rule_id, cand["date"]),
+                    ).fetchone()
+                    if not conflict:
+                        conn.execute(
+                            "UPDATE transactions SET recurring_id = ?, is_transfer = 1 WHERE id = ?",
+                            (target_rule_id, int(cand["id"])),
+                        )
+                conn.execute(
+                    "UPDATE recurring_transactions SET last_generated_date = ? WHERE id = ? AND (last_generated_date IS NULL OR last_generated_date < ?)",
+                    (cand["date"], target_rule_id, cand["date"]),
+                )
+
+        if auto_create and start_dt <= date.today():
+            process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=out_rule_id)
+            process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=in_rule_id)
+
+        return out_rule_id, in_rule_id
+
     @app.route("/transactions/transfer", methods=["POST"])
     def create_transfer():
         from_account_id = _safe_int(request.form.get("from_account_id"))
@@ -1838,63 +2002,31 @@ def create_app(db_path: str | None = None) -> Flask:
                     return _safe_redirect("recurring")
                 end_date_str = (request.form.get("end_date") or "").strip() or None
                 auto_create = 1 if request.form.get("auto_create") else 0
+                source_tx_id = _safe_int(request.form.get("source_tx_id"))
+                peer_tx_id = _safe_int(request.form.get("peer_tx_id"))
+                link_source_tx = bool(request.form.get("link_source_tx"))
                 try:
                     start_dt = parse_iso_date(tx_date)
                 except ValueError:
                     start_dt = date.today()
-                start_iso = start_dt.isoformat()
-                day_of_month = start_dt.day
-                rec_group_id = uuid.uuid4().hex[:16]
 
-                cur_out = conn.execute(
-                    """
-                    INSERT INTO recurring_transactions (
-                        account_id, category_id, transfer_group_id, payee, memo, amount,
-                        frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        from_account_id,
-                        cat_id,
-                        rec_group_id,
-                        f"Virement vers {dst['name']}",
-                        memo,
-                        -amount,
-                        frequency,
-                        day_of_month,
-                        start_iso,
-                        end_date_str,
-                        start_iso,
-                        auto_create,
-                    ),
+                _create_recurring_transfer_pair(
+                    conn,
+                    from_account_id=from_account_id,
+                    to_account_id=to_account_id,
+                    src_name=src["name"],
+                    dst_name=dst["name"],
+                    cat_id=cat_id,
+                    amount=amount,
+                    memo=memo,
+                    frequency=frequency,
+                    start_dt=start_dt,
+                    end_date_str=end_date_str,
+                    auto_create=auto_create,
+                    link_source_tx=link_source_tx,
+                    source_tx_id=source_tx_id,
+                    peer_tx_id=peer_tx_id,
                 )
-                cur_in = conn.execute(
-                    """
-                    INSERT INTO recurring_transactions (
-                        account_id, category_id, transfer_group_id, payee, memo, amount,
-                        frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        to_account_id,
-                        cat_id,
-                        rec_group_id,
-                        f"Virement depuis {src['name']}",
-                        memo,
-                        amount,
-                        frequency,
-                        day_of_month,
-                        start_iso,
-                        end_date_str,
-                        start_iso,
-                        auto_create,
-                    ),
-                )
-                if auto_create and start_dt <= date.today():
-                    process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=int(cur_out.lastrowid))
-                    process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=int(cur_in.lastrowid))
 
                 freq_label = FREQUENCY_LABELS.get(frequency, frequency).lower()
                 flash(
@@ -1927,18 +2059,13 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.route("/transactions/<int:tx_id>/make-recurring", methods=["POST"])
     def make_transaction_recurring(tx_id: int):
-        """Turn an existing transaction into a recurring schedule."""
+        """Turn an existing transaction into a recurring schedule or paired transfer."""
         with db_session(app.config["DATABASE"]) as conn:
             tx = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
             if not tx:
                 flash("Opération source introuvable.", "danger")
                 return _safe_redirect("transactions")
 
-            account_id = _safe_int(request.form.get("account_id")) or int(tx["account_id"])
-            category_id = _safe_int(request.form.get("category_id"))
-            if "category_id" not in request.form:
-                category_id = tx["category_id"]
-            payee = (request.form.get("payee") or tx["payee"] or "").strip()
             memo = (request.form.get("memo") if "memo" in request.form else tx["memo"] or "").strip()
             tx_sign = request.form.get("tx_sign") or ("income" if float(tx["amount"]) >= 0 else "expense")
             raw_amount = abs(_safe_float(request.form.get("amount"), abs(float(tx["amount"]))))
@@ -1948,11 +2075,10 @@ def create_app(db_path: str | None = None) -> Flask:
             auto_create = 1 if request.form.get("auto_create") else 0
             link_source_tx = bool(request.form.get("link_source_tx"))
 
-            if not payee or raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
-                flash("Veuillez renseigner un libellé, un montant positif et une fréquence valide.", "danger")
+            if raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+                flash("Veuillez renseigner un montant positif et une fréquence valide.", "danger")
                 return _safe_redirect("transactions")
 
-            signed_amount = raw_amount if tx_sign == "income" else -raw_amount
             tx_dt = parse_iso_date(tx["date"])
             if start_date_str:
                 try:
@@ -1963,6 +2089,55 @@ def create_app(db_path: str | None = None) -> Flask:
             else:
                 next_due_dt = advance_due_date(tx_dt, frequency, anchor_day=tx_dt.day)
 
+            if tx_sign == "transfer":
+                from_account_id = _safe_int(request.form.get("from_account_id"))
+                to_account_id = _safe_int(request.form.get("to_account_id"))
+                peer_tx_id = _safe_int(request.form.get("peer_tx_id"))
+                if not from_account_id or not to_account_id or from_account_id == to_account_id:
+                    flash("Sélectionnez deux comptes distincts (compte depuis et compte vers).", "danger")
+                    return _safe_redirect("transactions")
+                src = conn.execute("SELECT name FROM accounts WHERE id = ?", (from_account_id,)).fetchone()
+                dst = conn.execute("SELECT name FROM accounts WHERE id = ?", (to_account_id,)).fetchone()
+                if not src or not dst:
+                    flash("Compte source ou destination introuvable.", "danger")
+                    return _safe_redirect("transactions")
+                cat_row = conn.execute("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").fetchone()
+                cat_id = int(cat_row["id"]) if cat_row else None
+
+                _create_recurring_transfer_pair(
+                    conn,
+                    from_account_id=from_account_id,
+                    to_account_id=to_account_id,
+                    src_name=src["name"],
+                    dst_name=dst["name"],
+                    cat_id=cat_id,
+                    amount=raw_amount,
+                    memo=memo or (tx["payee"] if tx["source"] != "transfer" else ""),
+                    frequency=frequency,
+                    start_dt=next_due_dt,
+                    end_date_str=end_date_str,
+                    auto_create=auto_create,
+                    link_source_tx=link_source_tx,
+                    source_tx_id=tx_id,
+                    peer_tx_id=peer_tx_id,
+                )
+                freq_label = FREQUENCY_LABELS.get(frequency, frequency).lower()
+                flash(
+                    f"Virement régulier de {raw_amount:.2f} € programmé ({src['name']} → {dst['name']}, {freq_label}, prochaine échéance le {next_due_dt.strftime('%d/%m/%Y')}).",
+                    "success",
+                )
+                return _safe_redirect("transactions")
+
+            account_id = _safe_int(request.form.get("account_id")) or int(tx["account_id"])
+            category_id = _safe_int(request.form.get("category_id"))
+            if "category_id" not in request.form:
+                category_id = tx["category_id"]
+            payee = (request.form.get("payee") or tx["payee"] or "").strip()
+            if not payee:
+                flash("Veuillez renseigner un libellé.", "danger")
+                return _safe_redirect("transactions")
+
+            signed_amount = raw_amount if tx_sign == "income" else -raw_amount
             next_due_iso = next_due_dt.isoformat()
             day_of_month = next_due_dt.day
             last_gen = tx["date"] if link_source_tx else None
