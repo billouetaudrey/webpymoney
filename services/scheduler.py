@@ -100,25 +100,35 @@ def process_due_recurring(
                 rule["memo"]
                 or f"Mensualité ({FREQUENCY_LABELS.get(rule['frequency'], rule['frequency'])})"
             )
-            tx_is_transfer = 1 if (
-                is_transfer_category(conn, rule["category_id"], payee=rule["payee"], memo=resolved_memo)
-                or is_internal_transfer_label(rule["payee"], resolved_memo)
-            ) else 0
+            rec_transfer_group = rule["transfer_group_id"] if "transfer_group_id" in rule.keys() else None
+            if rec_transfer_group:
+                tx_source = "transfer"
+                tx_transfer_group_id = f"rec_{rec_transfer_group}_{due_str}"
+                tx_is_transfer = 1
+            else:
+                tx_source = "recurring"
+                tx_transfer_group_id = None
+                tx_is_transfer = 1 if (
+                    is_transfer_category(conn, rule["category_id"], payee=rule["payee"], memo=resolved_memo)
+                    or is_internal_transfer_label(rule["payee"], resolved_memo)
+                ) else 0
             cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO transactions (
-                    account_id, category_id, recurring_id, date, payee, memo, amount, source, is_reconciled, is_transfer
+                    account_id, category_id, recurring_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'recurring', 0, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 (
                     rule["account_id"],
                     rule["category_id"],
                     rule["id"],
+                    tx_transfer_group_id,
                     due_str,
                     rule["payee"],
                     resolved_memo,
                     round(float(rule["amount"]), 2),
+                    tx_source,
                     tx_is_transfer,
                 ),
             )

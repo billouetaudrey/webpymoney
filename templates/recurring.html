@@ -46,6 +46,9 @@
           <i class="bi bi-check2-all me-1"></i>Comptabiliser les échéances dues
         </button>
       </form>
+      <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTransfer" data-transfer-mode="recurring">
+        <i class="bi bi-arrow-left-right me-1"></i>Virement entre comptes
+      </button>
       <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalNewRecurring">
         <i class="bi bi-plus-lg me-1"></i>Nouvelle mensualité
       </button>
@@ -83,6 +86,11 @@
             {% endif %}
             {% if rule.auto_create %}
               <span class="badge text-bg-light border text-body" title="Création automatique à l'échéance">Auto</span>
+            {% endif %}
+            {% if rule.transfer_group_id %}
+              <span class="badge text-bg-info" title="Virement interne récurrent entre 2 comptes">
+                <i class="bi bi-arrow-left-right me-1"></i>Virement
+              </span>
             {% endif %}
           </td>
           <td>
@@ -131,7 +139,7 @@
               title="Modifier">
               <i class="bi bi-pencil"></i>
             </button>
-            <form method="post" action="{{ url_for('delete_recurring', rec_id=rule.id) }}" class="d-inline" onsubmit="return confirm('Supprimer cette mensualité ?');">
+            <form method="post" action="{{ url_for('delete_recurring', rec_id=rule.id) }}" class="d-inline" onsubmit="return confirm('{% if rule.transfer_group_id %}Supprimer ce virement récurrent sur les 2 comptes ?{% else %}Supprimer cette mensualité ?{% endif %}');">
               <button type="submit" class="btn btn-sm btn-outline-danger" title="Supprimer">
                 <i class="bi bi-trash"></i>
               </button>

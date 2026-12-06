@@ -462,6 +462,19 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body row g-3">
+        <div class="col-12">
+          <label class="form-label d-block mb-1">Type de virement</label>
+          <div class="btn-group w-100" role="group" aria-label="Type de virement">
+            <input type="radio" class="btn-check" name="transfer_mode" id="transferModeOnce" value="once" checked>
+            <label class="btn btn-outline-primary btn-sm" for="transferModeOnce">
+              <i class="bi bi-arrow-left-right me-1"></i>Ponctuel (une fois)
+            </label>
+            <input type="radio" class="btn-check" name="transfer_mode" id="transferModeRecurring" value="recurring">
+            <label class="btn btn-outline-primary btn-sm" for="transferModeRecurring">
+              <i class="bi bi-arrow-repeat me-1"></i>Régulier (récurrent)
+            </label>
+          </div>
+        </div>
         <div class="col-md-6">
           <label class="form-label">Compte émetteur *</label>
           <select name="from_account_id" class="form-select" required>
@@ -483,17 +496,41 @@
           <input type="text" name="amount" class="form-control" placeholder="200,00" required>
         </div>
         <div class="col-md-6">
-          <label class="form-label">Date *</label>
+          <label class="form-label" id="transferDateLabel">Date *</label>
           <input type="date" name="date" class="form-control" value="{{ today_iso }}" required>
         </div>
         <div class="col-12">
           <label class="form-label">Libellé / Motif</label>
           <input type="text" name="memo" class="form-control" placeholder="Ex. Épargne mensuelle">
         </div>
+        <div class="col-12 d-none" id="transferRecurringOptions">
+          <div class="row g-3 border-top pt-2 mt-1">
+            <div class="col-md-6">
+              <label class="form-label">Fréquence *</label>
+              <select name="frequency" id="transferFrequency" class="form-select">
+                {% for key, label in frequency_labels.items() %}
+                  <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">Date de fin (optionnel)</label>
+              <input type="date" name="end_date" id="transferEndDate" class="form-control">
+            </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="auto_create" id="transferAutoCreate" checked>
+                <label class="form-check-label small" for="transferAutoCreate">
+                  Créer automatiquement les 2 écritures (débit + crédit) à chaque échéance
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
-        <button type="submit" class="btn btn-primary">Effectuer le virement</button>
+        <button type="submit" class="btn btn-primary" id="transferSubmitBtn">Effectuer le virement</button>
       </div>
     </form>
   </div>
@@ -1070,6 +1107,39 @@
 
     if (renewModalEl) {
       renewModalEl.addEventListener("hidden.bs.modal", stopRenewPolling);
+    }
+
+    // Inter-account transfer modal: punctual vs recurring toggle
+    const modalTransferEl = document.getElementById("modalTransfer");
+    const transferOnceRadio = document.getElementById("transferModeOnce");
+    const transferRecRadio = document.getElementById("transferModeRecurring");
+    const transferRecOpts = document.getElementById("transferRecurringOptions");
+    const transferDateLabel = document.getElementById("transferDateLabel");
+    const transferSubmitBtn = document.getElementById("transferSubmitBtn");
+    const syncTransferMode = () => {
+      if (!transferOnceRadio || !transferRecRadio) return;
+      const isRec = transferRecRadio.checked;
+      if (transferRecOpts) transferRecOpts.classList.toggle("d-none", !isRec);
+      if (transferDateLabel) transferDateLabel.textContent = isRec ? "1ʳᵉ échéance *" : "Date *";
+      if (transferSubmitBtn) {
+        transferSubmitBtn.textContent = isRec ? "Programmer le virement régulier" : "Effectuer le virement";
+      }
+    };
+    if (transferOnceRadio && transferRecRadio) {
+      transferOnceRadio.addEventListener("change", syncTransferMode);
+      transferRecRadio.addEventListener("change", syncTransferMode);
+      syncTransferMode();
+    }
+    if (modalTransferEl && transferOnceRadio && transferRecRadio) {
+      modalTransferEl.addEventListener("show.bs.modal", (ev) => {
+        const wanted = ev.relatedTarget?.dataset?.transferMode;
+        if (wanted === "recurring") {
+          transferRecRadio.checked = true;
+        } else {
+          transferOnceRadio.checked = true;
+        }
+        syncTransferMode();
+      });
     }
   });
 </script>

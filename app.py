@@ -47,6 +47,7 @@ from services.recurring_io import (
 )
 from services.scheduler import (
     FREQUENCY_LABELS,
+    advance_due_date,
     get_upcoming_occurrences,
     parse_iso_date,
     process_due_recurring,
@@ -1813,6 +1814,8 @@ def create_app(db_path: str | None = None) -> Flask:
         tx_date = (request.form.get("date") or date.today().isoformat()).strip()
         amount = abs(_safe_float(request.form.get("amount"), 0.0))
         memo = (request.form.get("memo") or "").strip()
+        transfer_mode = (request.form.get("transfer_mode") or "once").strip()
+        is_recurring = transfer_mode == "recurring" or bool(request.form.get("is_recurring"))
 
         if not from_account_id or not to_account_id or from_account_id == to_account_id or amount <= 0:
             flash("Sélectionnez deux comptes distincts et un montant strictement positif.", "danger")
@@ -1827,8 +1830,80 @@ def create_app(db_path: str | None = None) -> Flask:
 
             cat_row = conn.execute("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").fetchone()
             cat_id = int(cat_row["id"]) if cat_row else None
-            group_id = uuid.uuid4().hex[:16]
 
+            if is_recurring:
+                frequency = (request.form.get("frequency") or "monthly").strip()
+                if frequency not in FREQUENCY_LABELS:
+                    flash("Fréquence invalide pour le virement régulier.", "danger")
+                    return _safe_redirect("recurring")
+                end_date_str = (request.form.get("end_date") or "").strip() or None
+                auto_create = 1 if request.form.get("auto_create") else 0
+                try:
+                    start_dt = parse_iso_date(tx_date)
+                except ValueError:
+                    start_dt = date.today()
+                start_iso = start_dt.isoformat()
+                day_of_month = start_dt.day
+                rec_group_id = uuid.uuid4().hex[:16]
+
+                cur_out = conn.execute(
+                    """
+                    INSERT INTO recurring_transactions (
+                        account_id, category_id, transfer_group_id, payee, memo, amount,
+                        frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (
+                        from_account_id,
+                        cat_id,
+                        rec_group_id,
+                        f"Virement vers {dst['name']}",
+                        memo,
+                        -amount,
+                        frequency,
+                        day_of_month,
+                        start_iso,
+                        end_date_str,
+                        start_iso,
+                        auto_create,
+                    ),
+                )
+                cur_in = conn.execute(
+                    """
+                    INSERT INTO recurring_transactions (
+                        account_id, category_id, transfer_group_id, payee, memo, amount,
+                        frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (
+                        to_account_id,
+                        cat_id,
+                        rec_group_id,
+                        f"Virement depuis {src['name']}",
+                        memo,
+                        amount,
+                        frequency,
+                        day_of_month,
+                        start_iso,
+                        end_date_str,
+                        start_iso,
+                        auto_create,
+                    ),
+                )
+                if auto_create and start_dt <= date.today():
+                    process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=int(cur_out.lastrowid))
+                    process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=int(cur_in.lastrowid))
+
+                freq_label = FREQUENCY_LABELS.get(frequency, frequency).lower()
+                flash(
+                    f"Virement régulier de {amount:.2f} € programmé ({src['name']} → {dst['name']}, {freq_label}).",
+                    "success",
+                )
+                return _safe_redirect("recurring")
+
+            group_id = uuid.uuid4().hex[:16]
             conn.execute(
                 """
                 INSERT INTO transactions (
@@ -1848,6 +1923,93 @@ def create_app(db_path: str | None = None) -> Flask:
                 (to_account_id, cat_id, group_id, tx_date, f"Virement depuis {src['name']}", memo, amount),
             )
         flash(f"Virement interne de {amount:.2f} € enregistré ({src['name']} → {dst['name']}).", "success")
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/<int:tx_id>/make-recurring", methods=["POST"])
+    def make_transaction_recurring(tx_id: int):
+        """Turn an existing transaction into a recurring schedule."""
+        with db_session(app.config["DATABASE"]) as conn:
+            tx = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            if not tx:
+                flash("Opération source introuvable.", "danger")
+                return _safe_redirect("transactions")
+
+            account_id = _safe_int(request.form.get("account_id")) or int(tx["account_id"])
+            category_id = _safe_int(request.form.get("category_id"))
+            if "category_id" not in request.form:
+                category_id = tx["category_id"]
+            payee = (request.form.get("payee") or tx["payee"] or "").strip()
+            memo = (request.form.get("memo") if "memo" in request.form else tx["memo"] or "").strip()
+            tx_sign = request.form.get("tx_sign") or ("income" if float(tx["amount"]) >= 0 else "expense")
+            raw_amount = abs(_safe_float(request.form.get("amount"), abs(float(tx["amount"]))))
+            frequency = (request.form.get("frequency") or "monthly").strip()
+            start_date_str = (request.form.get("start_date") or "").strip()
+            end_date_str = (request.form.get("end_date") or "").strip() or None
+            auto_create = 1 if request.form.get("auto_create") else 0
+            link_source_tx = bool(request.form.get("link_source_tx"))
+
+            if not payee or raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+                flash("Veuillez renseigner un libellé, un montant positif et une fréquence valide.", "danger")
+                return _safe_redirect("transactions")
+
+            signed_amount = raw_amount if tx_sign == "income" else -raw_amount
+            tx_dt = parse_iso_date(tx["date"])
+            if start_date_str:
+                try:
+                    next_due_dt = parse_iso_date(start_date_str)
+                except ValueError:
+                    flash("Date de prochaine échéance invalide.", "danger")
+                    return _safe_redirect("transactions")
+            else:
+                next_due_dt = advance_due_date(tx_dt, frequency, anchor_day=tx_dt.day)
+
+            next_due_iso = next_due_dt.isoformat()
+            day_of_month = next_due_dt.day
+            last_gen = tx["date"] if link_source_tx else None
+
+            cursor = conn.execute(
+                """
+                INSERT INTO recurring_transactions (
+                    account_id, category_id, payee, memo, amount, frequency,
+                    day_of_month, start_date, end_date, next_due_date, last_generated_date, auto_create, is_active
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    account_id,
+                    category_id,
+                    payee,
+                    memo,
+                    signed_amount,
+                    frequency,
+                    day_of_month,
+                    next_due_iso,
+                    end_date_str,
+                    next_due_iso,
+                    last_gen,
+                    auto_create,
+                ),
+            )
+            new_rec_id = int(cursor.lastrowid)
+
+            if link_source_tx and not tx["recurring_id"]:
+                conflict = conn.execute(
+                    "SELECT id FROM transactions WHERE recurring_id = ? AND date = ?",
+                    (new_rec_id, tx["date"]),
+                ).fetchone()
+                if not conflict:
+                    conn.execute(
+                        "UPDATE transactions SET recurring_id = ? WHERE id = ?",
+                        (new_rec_id, tx_id),
+                    )
+
+            if auto_create and next_due_dt <= date.today():
+                process_due_recurring(conn, as_of=date.today(), only_auto=True, recurring_id=new_rec_id)
+
+        flash(
+            f"Mensualité « {payee} » créée (prochaine échéance le {next_due_dt.strftime('%d/%m/%Y')}).",
+            "success",
+        )
         return _safe_redirect("transactions")
 
     @app.route("/transactions/<int:tx_id>/update", methods=["POST"])
@@ -2531,7 +2693,7 @@ def create_app(db_path: str | None = None) -> Flask:
         monthly_income_est = 0.0
         monthly_expense_est = 0.0
         for rule in rules:
-            if not rule["is_active"]:
+            if not rule["is_active"] or rule.get("transfer_group_id"):
                 continue
             factor = MONTHLY_EQUIVALENT_FACTORS.get(rule["frequency"], 1.0)
             monthly_val = float(rule["amount"]) * factor
@@ -2663,17 +2825,25 @@ def create_app(db_path: str | None = None) -> Flask:
     def toggle_recurring(rec_id: int):
         with db_session(app.config["DATABASE"]) as conn:
             row = conn.execute(
-                "SELECT payee, is_active FROM recurring_transactions WHERE id = ?",
+                "SELECT payee, is_active, transfer_group_id FROM recurring_transactions WHERE id = ?",
                 (rec_id,),
             ).fetchone()
             if row:
                 new_state = 0 if row["is_active"] else 1
-                conn.execute(
-                    "UPDATE recurring_transactions SET is_active = ? WHERE id = ?",
-                    (new_state, rec_id),
-                )
-                status_txt = "activée" if new_state else "mise en pause"
-                flash(f"Mensualité « {row['payee']} » {status_txt}.", "info")
+                if row["transfer_group_id"]:
+                    conn.execute(
+                        "UPDATE recurring_transactions SET is_active = ? WHERE transfer_group_id = ?",
+                        (new_state, row["transfer_group_id"]),
+                    )
+                    status_txt = "activé" if new_state else "mis en pause"
+                    flash(f"Virement récurrent « {row['payee']} » {status_txt} (les 2 comptes).", "info")
+                else:
+                    conn.execute(
+                        "UPDATE recurring_transactions SET is_active = ? WHERE id = ?",
+                        (new_state, rec_id),
+                    )
+                    status_txt = "activée" if new_state else "mise en pause"
+                    flash(f"Mensualité « {row['payee']} » {status_txt}.", "info")
         return _safe_redirect("recurring")
 
     @app.route("/recurring/<int:rec_id>/trigger", methods=["POST"])
@@ -2689,7 +2859,18 @@ def create_app(db_path: str | None = None) -> Flask:
                 return _safe_redirect("recurring")
             due_dt = parse_iso_date(row["next_due_date"])
             cutoff = max(date.today(), due_dt)
-            created = process_due_recurring(conn, as_of=cutoff, only_auto=False, recurring_id=rec_id)
+            if row["transfer_group_id"]:
+                pair_rows = conn.execute(
+                    "SELECT id FROM recurring_transactions WHERE transfer_group_id = ?",
+                    (row["transfer_group_id"],),
+                ).fetchall()
+                created: list[dict[str, Any]] = []
+                for p in pair_rows:
+                    created.extend(
+                        process_due_recurring(conn, as_of=cutoff, only_auto=False, recurring_id=int(p["id"]))
+                    )
+            else:
+                created = process_due_recurring(conn, as_of=cutoff, only_auto=False, recurring_id=rec_id)
             if created:
                 flash(f"{len(created)} échéance(s) comptabilisée(s) pour « {row['payee']} ».", "success")
             else:
@@ -2709,10 +2890,23 @@ def create_app(db_path: str | None = None) -> Flask:
     @app.route("/recurring/<int:rec_id>/delete", methods=["POST"])
     def delete_recurring(rec_id: int):
         with db_session(app.config["DATABASE"]) as conn:
-            row = conn.execute("SELECT payee FROM recurring_transactions WHERE id = ?", (rec_id,)).fetchone()
+            row = conn.execute(
+                "SELECT payee, transfer_group_id FROM recurring_transactions WHERE id = ?",
+                (rec_id,),
+            ).fetchone()
             if row:
-                conn.execute("DELETE FROM recurring_transactions WHERE id = ?", (rec_id,))
-                flash(f"Mensualité « {row['payee']} » supprimée (l'historique passé est conservé).", "info")
+                if row["transfer_group_id"]:
+                    conn.execute(
+                        "DELETE FROM recurring_transactions WHERE transfer_group_id = ?",
+                        (row["transfer_group_id"],),
+                    )
+                    flash(
+                        f"Virement récurrent « {row['payee']} » supprimé sur les 2 comptes (l'historique passé est conservé).",
+                        "info",
+                    )
+                else:
+                    conn.execute("DELETE FROM recurring_transactions WHERE id = ?", (rec_id,))
+                    flash(f"Mensualité « {row['payee']} » supprimée (l'historique passé est conservé).", "info")
         return _safe_redirect("recurring")
 
     @app.route("/recurring/export")

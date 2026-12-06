@@ -108,6 +108,7 @@ def init_db(db_path: str | None = None) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 account_id INTEGER NOT NULL,
                 category_id INTEGER,
+                transfer_group_id TEXT,
                 payee TEXT NOT NULL,
                 memo TEXT NOT NULL DEFAULT '',
                 amount REAL NOT NULL,
@@ -208,6 +209,14 @@ def init_db(db_path: str | None = None) -> None:
         if "is_transfer" not in tx_cols:
             conn.execute("ALTER TABLE transactions ADD COLUMN is_transfer INTEGER NOT NULL DEFAULT 0")
 
+        # Non-destructive column migration on existing recurring_transactions table
+        rec_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(recurring_transactions)").fetchall()
+        }
+        if "transfer_group_id" not in rec_cols:
+            conn.execute("ALTER TABLE recurring_transactions ADD COLUMN transfer_group_id TEXT")
+
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_woob_id
@@ -254,6 +263,7 @@ def init_db(db_path: str | None = None) -> None:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     account_id INTEGER NOT NULL,
                     category_id INTEGER,
+                    transfer_group_id TEXT,
                     payee TEXT NOT NULL,
                     memo TEXT NOT NULL DEFAULT '',
                     amount REAL NOT NULL,

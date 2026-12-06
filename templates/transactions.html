@@ -200,6 +200,19 @@
           </td>
           <td class="text-end text-nowrap">
             {% if tx.source != 'transfer' %}
+            <button type="button" class="btn btn-sm btn-outline-primary make-rec-btn"
+              data-bs-toggle="modal" data-bs-target="#modalMakeRecurring"
+              data-id="{{ tx.id }}"
+              data-account="{{ tx.account_id }}"
+              data-category="{{ tx.category_id or '' }}"
+              data-date="{{ tx.date }}"
+              data-payee="{{ tx.payee }}"
+              data-memo="{{ tx.memo }}"
+              data-sign="{% if tx.amount >= 0 %}income{% else %}expense{% endif %}"
+              data-amount="{{ '%.2f'|format(tx.amount|abs) }}"
+              title="Mensualiser cette opération">
+              <i class="bi bi-arrow-repeat"></i>
+            </button>
             <button type="button" class="btn btn-sm btn-outline-secondary edit-tx-btn"
               data-bs-toggle="modal" data-bs-target="#modalEditTransaction"
               data-id="{{ tx.id }}"
@@ -384,6 +397,89 @@
     </form>
   </div>
 </div>
+
+<!-- Modal: Make Existing Transaction Recurring -->
+<div class="modal fade" id="modalMakeRecurring" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="makeRecForm" method="post">
+      <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-repeat me-2 text-primary"></i>Mensualiser l'opération</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label">Type *</label>
+          <select name="tx_sign" id="makeRecSign" class="form-select">
+            <option value="expense">Dépense récurrente (-)</option>
+            <option value="income">Revenu récurrent (+)</option>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Montant (€) *</label>
+          <input type="text" name="amount" id="makeRecAmount" class="form-control" required>
+        </div>
+        <div class="col-12">
+          <label class="form-label">Libellé / Tiers *</label>
+          <input type="text" name="payee" id="makeRecPayee" class="form-control" required>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Compte *</label>
+          <select name="account_id" id="makeRecAccount" class="form-select" required>
+            {% for acc in accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Catégorie</label>
+          <select name="category_id" id="makeRecCategory" class="form-select">
+            <option value="">-- Non catégorisé --</option>
+            {% for cat in categories %}
+              <option value="{{ cat.id }}">{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Fréquence *</label>
+          <select name="frequency" id="makeRecFrequency" class="form-select">
+            {% for key, label in frequency_labels.items() %}
+              <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Prochaine échéance *</label>
+          <input type="date" name="start_date" id="makeRecStartDate" class="form-control" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Date de fin</label>
+          <input type="date" name="end_date" id="makeRecEndDate" class="form-control">
+        </div>
+        <div class="col-12">
+          <label class="form-label">Mémo</label>
+          <input type="text" name="memo" id="makeRecMemo" class="form-control">
+        </div>
+        <div class="col-12">
+          <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" name="auto_create" id="makeRecAutoCreate" checked>
+            <label class="form-check-label small" for="makeRecAutoCreate">Créer automatiquement à l'échéance</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="link_source_tx" id="makeRecLinkSource" checked>
+            <label class="form-check-label small" for="makeRecLinkSource">Rattacher cette opération existante comme échéance déjà comptabilisée</label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button type="submit" class="btn btn-primary">
+          <i class="bi bi-arrow-repeat me-1"></i>Créer la mensualité
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -401,6 +497,62 @@
         document.getElementById("editTxSign").value = d.sign;
         document.getElementById("editTxAmount").value = d.amount;
         document.getElementById("editTxReconciled").checked = d.reconciled === "1";
+      });
+    });
+
+    function computeNextDueIso(baseIso, freq) {
+      const parts = (baseIso || "").split("-").map(Number);
+      if (parts.length !== 3 || parts.some(Number.isNaN)) return baseIso;
+      const [y, m, d] = parts;
+      const pad = (n) => String(n).padStart(2, "0");
+      if (freq === "weekly" || freq === "biweekly") {
+        const dt = new Date(Date.UTC(y, m - 1, d + (freq === "weekly" ? 7 : 14)));
+        return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+      }
+      const monthsToAdd = freq === "quarterly" ? 3 : freq === "yearly" ? 12 : freq === "biennial" ? 24 : 1;
+      const zeroMonth = (m - 1) + monthsToAdd;
+      const targetYear = y + Math.floor(zeroMonth / 12);
+      const targetMonth = (zeroMonth % 12) + 1;
+      const maxDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+      return `${targetYear}-${pad(targetMonth)}-${pad(Math.min(d, maxDay))}`;
+    }
+
+    const makeRecFreqEl = document.getElementById("makeRecFrequency");
+    const makeRecStartEl = document.getElementById("makeRecStartDate");
+    let makeRecDateEditedManually = false;
+
+    if (makeRecStartEl) {
+      makeRecStartEl.addEventListener("input", () => {
+        makeRecDateEditedManually = true;
+      });
+    }
+    if (makeRecFreqEl && makeRecStartEl) {
+      makeRecFreqEl.addEventListener("change", () => {
+        if (!makeRecDateEditedManually && makeRecFreqEl.dataset.sourceDate) {
+          makeRecStartEl.value = computeNextDueIso(makeRecFreqEl.dataset.sourceDate, makeRecFreqEl.value);
+        }
+      });
+    }
+
+    document.querySelectorAll(".make-rec-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset;
+        makeRecDateEditedManually = false;
+        document.getElementById("makeRecForm").action = `/transactions/${d.id}/make-recurring`;
+        document.getElementById("makeRecAccount").value = d.account;
+        document.getElementById("makeRecCategory").value = d.category || "";
+        document.getElementById("makeRecPayee").value = d.payee || "";
+        document.getElementById("makeRecMemo").value = d.memo || "";
+        document.getElementById("makeRecSign").value = d.sign || "expense";
+        document.getElementById("makeRecAmount").value = d.amount || "";
+        document.getElementById("makeRecEndDate").value = "";
+        document.getElementById("makeRecAutoCreate").checked = true;
+        document.getElementById("makeRecLinkSource").checked = true;
+        if (makeRecFreqEl && makeRecStartEl) {
+          makeRecFreqEl.value = "monthly";
+          makeRecFreqEl.dataset.sourceDate = d.date || "";
+          makeRecStartEl.value = computeNextDueIso(d.date, "monthly");
+        }
       });
     });
 
