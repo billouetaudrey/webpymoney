@@ -5,6 +5,7 @@
 *.bak
 *.sqlite
 *.sqlite3
+*.pem
 data/
 woob_data/
 

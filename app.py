@@ -51,7 +51,7 @@ from services.scheduler import (
     parse_iso_date,
     process_due_recurring,
 )
-from services import woob_sync
+from services import enablebanking_sync, woob_sync
 
 FRENCH_MONTHS = [
     "",
@@ -2133,6 +2133,9 @@ def create_app(db_path: str | None = None) -> Flask:
         if renewal_state.get("accounts_found"):
             renewed_b = {a.get("backend_name") for a in renewal_state["accounts_found"]}
             discovered = [a for a in discovered if a.get("backend_name") not in renewed_b] + renewal_state["accounts_found"]
+        eb_status = enablebanking_sync.get_status()
+        if eb_status.get("discovered_accounts"):
+            discovered = [a for a in discovered if a.get("backend_name") != "enablebanking"] + eb_status["discovered_accounts"]
 
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=False)
@@ -2170,6 +2173,8 @@ def create_app(db_path: str | None = None) -> Flask:
             linked_by_woob=linked_by_woob,
             renewal_state=renewal_state,
             woob_version=woob_sync.get_woob_version(),
+            eb_status=eb_status,
+            eb_default_redirect_url=request.url_root.rstrip("/") + url_for("bank_enablebanking_callback"),
         )
 
     @app.route("/bank/configure", methods=["POST"])
@@ -2228,7 +2233,9 @@ def create_app(db_path: str | None = None) -> Flask:
             return redirect(url_for("bank_connect"))
 
         inferred_bank_name = "Banque"
-        if woob_backend_name:
+        if woob_backend_name == "enablebanking":
+            inferred_bank_name = "Revolut"
+        elif woob_backend_name:
             mod_prefix = woob_backend_name.split("_", 1)[0]
             inferred_bank_name = woob_sync.BANK_LABELS.get(mod_prefix, mod_prefix.upper())
 
@@ -2297,10 +2304,37 @@ def create_app(db_path: str | None = None) -> Flask:
     @app.route("/bank/sync", methods=["POST"])
     def bank_sync():
         backend_name = (request.form.get("backend_name") or "").strip() or None
+        if backend_name == "enablebanking":
+            eb_res = enablebanking_sync.sync_enablebanking_accounts(app.config["DATABASE"])
+            if eb_res.status == "ok":
+                is_changed = eb_res.imported_count > 0 or eb_res.reconciled_count > 0
+                flash(eb_res.message, "success" if is_changed else "info")
+            elif eb_res.status == "expired":
+                flash(
+                    f"Consentement Revolut (Enable Banking) expiré : {eb_res.message}. "
+                    "Rendez-vous sur Connexion bancaire pour reconnecter Revolut.",
+                    "warning",
+                )
+            else:
+                flash(f"Erreur de synchronisation Revolut (Enable Banking) : {eb_res.message}", "danger")
+            return _safe_redirect("dashboard")
+
         result = woob_sync.sync_all_accounts(app.config["DATABASE"], backend_name=backend_name)
+        eb_res = (
+            enablebanking_sync.sync_enablebanking_accounts(app.config["DATABASE"])
+            if backend_name is None and enablebanking_sync.get_status().get("has_session")
+            else None
+        )
+
         if result.status == "ok":
             is_changed = result.imported_count > 0 or result.reconciled_count > 0
-            flash(result.message, "success" if is_changed else "info")
+            msg = result.message
+            if eb_res and eb_res.accounts_synced > 0:
+                msg = f"{msg} | {eb_res.message}"
+                is_changed = is_changed or eb_res.imported_count > 0 or eb_res.reconciled_count > 0
+            elif eb_res and eb_res.status in ("expired", "error"):
+                flash(f"Revolut (Enable Banking) : {eb_res.message}", "warning")
+            flash(msg, "success" if is_changed else "info")
         elif result.status == "expired":
             exp_note = f" ({', '.join(result.expired_backends)})" if result.expired_backends else ""
             flash(
@@ -2308,9 +2342,116 @@ def create_app(db_path: str | None = None) -> Flask:
                 "Cliquez sur « Renew Account » pour renouveler l'accès.",
                 "warning",
             )
+            if eb_res and eb_res.status == "ok" and eb_res.accounts_synced > 0:
+                flash(eb_res.message, "info")
         else:
-            flash(f"Erreur de synchronisation Woob : {result.message}", "danger")
+            if eb_res and eb_res.status == "ok" and eb_res.accounts_synced > 0:
+                flash(eb_res.message, "success" if (eb_res.imported_count > 0 or eb_res.reconciled_count > 0) else "info")
+            else:
+                flash(f"Erreur de synchronisation Woob : {result.message}", "danger")
         return _safe_redirect("dashboard")
+
+    @app.route("/bank/enablebanking/generate-key", methods=["POST"])
+    def bank_enablebanking_generate_key():
+        try:
+            enablebanking_sync.generate_rsa_keypair()
+            flash(
+                "Paire de clés RSA-2048 et certificat X.509 générés dans ./woob_data/ (0600). "
+                "Copiez le certificat ci-dessous dans votre espace Enable Banking.",
+                "success",
+            )
+        except Exception as exc:
+            flash(f"Erreur génération clé RSA : {exc}", "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/enablebanking/configure", methods=["POST"])
+    def bank_enablebanking_configure():
+        app_id = (request.form.get("app_id") or "").strip()
+        private_key_pem = (request.form.get("private_key_pem") or "").strip()
+        aspsp_country = (request.form.get("aspsp_country") or "FR").strip().upper()
+        redirect_url = (request.form.get("redirect_url") or "").strip()
+        try:
+            enablebanking_sync.save_credentials(
+                app_id=app_id,
+                private_key_pem=private_key_pem,
+                aspsp_country=aspsp_country,
+                redirect_url=redirect_url,
+            )
+            flash(
+                "Identifiants Enable Banking enregistrés dans ./woob_data/enablebanking.json (0600). "
+                "Cliquez maintenant sur « Connecter Revolut (OAuth DSP2) ».",
+                "success",
+            )
+        except Exception as exc:
+            flash(f"Erreur configuration Enable Banking : {exc}", "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/enablebanking/auth", methods=["POST"])
+    def bank_enablebanking_auth():
+        redirect_url = (
+            (request.form.get("redirect_url") or "").strip()
+            or enablebanking_sync.get_status().get("redirect_url")
+            or (request.url_root.rstrip("/") + url_for("bank_enablebanking_callback"))
+        )
+        try:
+            auth_url = enablebanking_sync.start_revolut_auth(redirect_url=redirect_url)
+            return redirect(auth_url)
+        except Exception as exc:
+            flash(f"Impossible d'initier la connexion Revolut Enable Banking : {exc}", "danger")
+            return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/enablebanking/callback")
+    def bank_enablebanking_callback():
+        err = (request.args.get("error_description") or request.args.get("error") or "").strip()
+        if err:
+            flash(f"Autorisation Revolut annulée ou refusée : {err}", "warning")
+            return redirect(url_for("bank_connect"))
+        code = (request.args.get("code") or "").strip()
+        state = (request.args.get("state") or "").strip() or None
+        if not code:
+            flash("Code d'autorisation Enable Banking absent.", "danger")
+            return redirect(url_for("bank_connect"))
+        try:
+            res = enablebanking_sync.complete_revolut_auth(code, state=state, db_path=app.config["DATABASE"])
+            sync_res = enablebanking_sync.sync_enablebanking_accounts(app.config["DATABASE"])
+            acc_cnt = len(res.get("accounts") or [])
+            flash(
+                f"Revolut connecté via Enable Banking ({acc_cnt} compte(s) détecté(s), consentement jusqu'au {res['consent_expires_at']}). "
+                f"{sync_res.message}",
+                "success",
+            )
+        except Exception as exc:
+            flash(f"Erreur lors du retour OAuth Enable Banking : {exc}", "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/enablebanking/complete-manual", methods=["POST"])
+    def bank_enablebanking_complete_manual():
+        code_or_url = (request.form.get("code_or_url") or "").strip()
+        if not code_or_url:
+            flash("Collez l'URL de redirection complète ou le paramètre code.", "danger")
+            return redirect(url_for("bank_connect"))
+        try:
+            res = enablebanking_sync.complete_revolut_auth(code_or_url, db_path=app.config["DATABASE"])
+            sync_res = enablebanking_sync.sync_enablebanking_accounts(app.config["DATABASE"])
+            acc_cnt = len(res.get("accounts") or [])
+            flash(
+                f"Revolut connecté via Enable Banking ({acc_cnt} compte(s) détecté(s), consentement jusqu'au {res['consent_expires_at']}). "
+                f"{sync_res.message}",
+                "success",
+            )
+        except Exception as exc:
+            flash(f"Erreur finalisation manuelle Enable Banking : {exc}", "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/bank/enablebanking/delete", methods=["POST"])
+    def bank_enablebanking_delete():
+        enablebanking_sync.clear_session_and_config()
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute(
+                "UPDATE accounts SET woob_backend_name = NULL, woob_account_id = NULL WHERE woob_backend_name = 'enablebanking'"
+            )
+        flash("Configuration Enable Banking (Revolut) supprimée (vos comptes et opérations sont conservés).", "info")
+        return redirect(url_for("bank_connect"))
 
     @app.route("/bank/renew", methods=["POST"])
     def bank_renew():

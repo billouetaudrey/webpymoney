@@ -71,7 +71,7 @@
     </div>
 
     <!-- Woob Maintenance Card -->
-    <div class="card p-3">
+    <div class="card p-3 mb-4">
       <div class="d-flex justify-content-between align-items-center mb-2">
         <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-wrench-adjustable me-2 text-warning"></i>Maintenance Woob</h2>
         <span class="badge text-bg-info tabular-nums" id="woobVersionBadge">Woob v{{ woob_version }}</span>
@@ -88,6 +88,111 @@
         <span id="woobUpdateStatus" class="small text-body-secondary"></span>
       </div>
       <pre id="woobUpdateLog" class="bg-dark text-light p-3 rounded-3 small mt-3 mb-0 d-none" style="max-height: 260px; overflow-y: auto; white-space: pre-wrap;"></pre>
+    </div>
+
+    <!-- Revolut OpenBanking (Enable Banking PSD2 - Free Personal Mode) -->
+    <div class="card p-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-bank2 me-2 text-info"></i>Revolut (OpenBanking DSP2)</h2>
+        {% if eb_status.has_session %}
+          {% if eb_status.days_left is not none %}
+            <span class="badge text-bg-success">Connecté ({{ eb_status.days_left }} j)</span>
+          {% else %}
+            <span class="badge text-bg-success">Connecté</span>
+          {% endif %}
+        {% elif eb_status.configured %}
+          <span class="badge text-bg-warning">À autoriser</span>
+        {% else %}
+          <span class="badge text-bg-secondary">Non configuré</span>
+        {% endif %}
+      </div>
+      <p class="small text-body-secondary mb-2">
+        Synchronisation automatique gratuite pour compte personnel <strong>Revolut</strong> via <a href="https://enablebanking.com/" target="_blank" rel="noopener">Enable Banking</a> (API DSP2 officielle, sans module Woob).
+      </p>
+
+      <!-- Step 1: RSA key / Public Certificate -->
+      <div class="border rounded-3 p-2 mb-3 bg-body-tertiary">
+        <div class="d-flex justify-content-between align-items-center gap-2">
+          <span class="small fw-semibold">1. Clé RSA &amp; Certificat Enable Banking</span>
+          <form method="post" action="{{ url_for('bank_enablebanking_generate_key') }}" class="d-inline">
+            <button type="submit" class="btn btn-sm btn-outline-secondary">
+              <i class="bi bi-key-fill me-1"></i>{{ 'Régénérer clé RSA' if eb_status.has_key else 'Générer une clé RSA' }}
+            </button>
+          </form>
+        </div>
+        {% if eb_status.public_cert_pem %}
+        <div class="mt-2">
+          <button class="btn btn-link btn-sm p-0 text-decoration-none" type="button" data-bs-toggle="collapse" data-bs-target="#ebPublicCertBox">
+            Afficher le certificat public à coller sur Enable Banking
+          </button>
+          <div class="collapse mt-1" id="ebPublicCertBox">
+            <textarea class="form-control form-control-sm font-monospace" rows="4" readonly onclick="this.select();">{{ eb_status.public_cert_pem }}</textarea>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+
+      <!-- Step 2: App ID & Settings -->
+      <form method="post" action="{{ url_for('bank_enablebanking_configure') }}" class="row g-2 mb-3">
+        <div class="col-md-8">
+          <label class="form-label small mb-1">Application ID (UUID Enable Banking) *</label>
+          <input type="text" name="app_id" class="form-control form-control-sm font-monospace" value="{{ eb_status.app_id }}" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label small mb-1">Pays Revolut</label>
+          <select name="aspsp_country" class="form-select form-select-sm">
+            {% for cc in ['FR', 'LT', 'BE', 'GB', 'DE', 'ES'] %}
+              <option value="{{ cc }}" {% if eb_status.aspsp_country == cc %}selected{% endif %}>{{ cc }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
+          <label class="form-label small mb-1">Redirect URL configurée sur Enable Banking</label>
+          <input type="text" name="redirect_url" class="form-control form-control-sm font-monospace" value="{{ eb_status.redirect_url or eb_default_redirect_url }}" placeholder="https://enablebanking.com/">
+          <div class="form-text">Si votre serveur est en HTTP local sans HTTPS, utilisez <code>https://enablebanking.com/</code> puis collez l'URL de retour ci-dessous.</div>
+        </div>
+        <div class="col-12">
+          <label class="form-label small mb-1">Ou coller votre clé privée <code>.pem</code> existante (optionnel si générée ci-dessus)</label>
+          <textarea name="private_key_pem" class="form-control form-control-sm font-monospace" rows="2" placeholder="-----BEGIN PRIVATE KEY----- ..."></textarea>
+        </div>
+        <div class="col-12">
+          <button type="submit" class="btn btn-sm btn-primary">
+            <i class="bi bi-save me-1"></i>Enregistrer Enable Banking
+          </button>
+        </div>
+      </form>
+
+      <!-- Step 3: OAuth Connect & Sync -->
+      {% if eb_status.configured %}
+      <div class="d-flex flex-wrap gap-2 mb-2">
+        <form method="post" action="{{ url_for('bank_enablebanking_auth') }}" class="d-inline">
+          <input type="hidden" name="redirect_url" value="{{ eb_status.redirect_url or eb_default_redirect_url }}">
+          <button type="submit" class="btn btn-sm btn-info text-white">
+            <i class="bi bi-box-arrow-up-right me-1"></i>{{ 'Reconnecter Revolut (DSP2)' if eb_status.has_session else 'Connecter Revolut (OAuth DSP2)' }}
+          </button>
+        </form>
+        {% if eb_status.has_session %}
+        <form method="post" action="{{ url_for('bank_sync') }}" class="d-inline">
+          <input type="hidden" name="backend_name" value="enablebanking">
+          <button type="submit" class="btn btn-sm btn-outline-success">
+            <i class="bi bi-arrow-repeat me-1"></i>Synchroniser Revolut
+          </button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('bank_enablebanking_delete') }}" class="d-inline"
+              onsubmit="return confirm('Supprimer la connexion Revolut (Enable Banking) ?');">
+          <button type="submit" class="btn btn-sm btn-outline-danger">Déconnecter</button>
+        </form>
+      </div>
+
+      <form method="post" action="{{ url_for('bank_enablebanking_complete_manual') }}" class="mt-2 pt-2 border-top">
+        <label class="form-label small mb-1">Finalisation manuelle (si redirect externe <code>enablebanking.com</code>)</label>
+        <div class="input-group input-group-sm">
+          <input type="text" name="code_or_url" class="form-control" placeholder="Coller l'URL de redirection complète (?code=...&state=...) ou le code">
+          <button type="submit" class="btn btn-outline-primary">Valider</button>
+        </div>
+      </form>
+      {% endif %}
     </div>
   </div>
 

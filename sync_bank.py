@@ -7,6 +7,7 @@ import sys
 from datetime import datetime
 
 from database import DEFAULT_DB_PATH, init_db
+from services import enablebanking_sync
 from services.woob_sync import sync_all_accounts
 
 
@@ -20,6 +21,15 @@ def main() -> int:
     _log("Démarrage de la synchronisation bancaire Woob...")
 
     result = sync_all_accounts(DEFAULT_DB_PATH)
+    eb_status = enablebanking_sync.get_status()
+    eb_res = (
+        enablebanking_sync.sync_enablebanking_accounts(DEFAULT_DB_PATH)
+        if eb_status.get("has_session")
+        else None
+    )
+    if eb_res:
+        _log(f"Revolut (Enable Banking) [{eb_res.status}] — {eb_res.message}")
+
     if result.status == "ok":
         days_info = (
             f" | Validité SécuriPass restante : {result.min_consent_days_left} jour(s)"
@@ -42,9 +52,11 @@ def main() -> int:
                 f"ATTENTION : Le consentement DSP2 expire dans {result.min_consent_days_left} jour(s). "
                 "Pensez à cliquer sur 'Renew Account' dans l'interface web."
             )
+        if eb_res and eb_res.status == "expired":
+            return 2
         return 0
 
-    if result.status == "expired":
+    if result.status == "expired" or (eb_res and eb_res.status == "expired"):
         _log(
             f"AUTHENTIFICATION EXPIRÉE (DSP2/SécuriPass) : {result.message} "
             "Veuillez ouvrir l'interface web et cliquer sur 'Renew Account'."
