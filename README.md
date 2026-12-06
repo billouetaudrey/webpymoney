@@ -9,7 +9,7 @@ Application web de gestion de finances personnelles inspirée de **Microsoft Mon
   - Isolation complète de la configuration, des modules et des cookies de session dans `./woob_data` (`WOOB_WORKDIR`).
   - Bouton intégré **« Renew Account »** par banque gérant l'authentification forte **DSP2 / SécuriPass** (`AppValidation`) et les codes **OTP/SMS** (`BrowserQuestion`) de manière asynchrone avec renouvellement pour 90 jours.
   - Maintenance intégrée depuis `/bank-connect` (**« Mettre à jour Woob »**, `POST /bank/woob-update`) et script CLI `update_woob.py` (`--skip-pip` supporté).
-  - Transition propre depuis les imports OFX (fenêtre de chevauchement de 3 jours sans doublons), prise en charge des opérations *à venir* (`pending_`), et script CLI autonome `sync_bank.py` pour automatisation via `cron` / `systemd` (code retour `0` OK, `2` SécuriPass requis, `1` erreur).
+  - Transition propre depuis les imports OFX (fenêtre de chevauchement de 3 jours sans doublons), empreintes `FITID` déterministes (immunisées contre les UUID aléatoires après renouvellement 2FA/SécuriPass), prise en charge des opérations *à venir* (`pending_`), et script CLI autonome `sync_bank.py` pour automatisation via `cron` / `systemd` (code retour `0` OK, `2` SécuriPass requis, `1` erreur).
 - **Tableau de bord personnalisable, pliable & capacité d'épargne** :
   - Vue distincte et pliable par compte avec sauvegarde d'état (`localStorage`), bouton **Tout plier / Tout déplier**, **Solde actuel**, **Solde pointé** et **Solde minimum du mois en cours** calculé jour par jour (réel + mensualités).
   - **Capacité d'épargne** activable par compte (épargne mensuelle structurelle, épargne réelle du mois hors virements, marge avant solde minimum, projection à 12 mois).

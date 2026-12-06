@@ -38,6 +38,13 @@ from services.reconciliation import process_imported_bank_transaction
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
 
+# Woob modules like Credit Agricole (`cragr`) emit ephemeral random UUID4s in `tr.id` on every session.
+_UUID_FITID_RE = re.compile(
+    r"^(?:pending_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+_woob_sync_lock = threading.Lock()
+
 CA_REGIONAL_WEBSITES: list[tuple[str, str]] = [
     ("www.ca-norddefrance.fr", "Nord de France (www.ca-norddefrance.fr)"),
     ("www.ca-alpesprovence.fr", "Alpes Provence (www.ca-alpesprovence.fr)"),
@@ -570,13 +577,94 @@ def _find_linked_local_account(conn: sqlite3.Connection, acc_info: dict[str, Any
     return None
 
 
-def _build_woob_fitid(woob_account_id: str, tr: Any, tx_date: str, amount: float, raw_label: str) -> str:
-    """Build deterministic FITID from Woob transaction ID or SHA-256 fallback."""
+def _normalize_woob_label(text: str) -> str:
+    """Collapse variable banking whitespace so deterministic FITIDs stay stable across syncs."""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _build_woob_fitid(
+    woob_account_id: str,
+    tr: Any,
+    tx_date: str,
+    amount: float,
+    raw_label: str,
+    occurrence: int = 1,
+) -> str:
+    """Build deterministic FITID ignoring ephemeral UUIDv4 IDs emitted by modules like cragr."""
     tr_id = str(getattr(tr, "id", "") or "").strip()
-    if tr_id:
-        return tr_id
-    payload = f"{woob_account_id}|{tx_date}|{amount:.2f}|{raw_label}".encode("utf-8")
-    return "woob_" + hashlib.sha256(payload).hexdigest()[:24]
+    if tr_id and not _UUID_FITID_RE.match(tr_id):
+        return tr_id if occurrence <= 1 else f"{tr_id}#{occurrence}"
+
+    norm_label = _normalize_woob_label(raw_label)
+    base_payload = f"{woob_account_id}|{tx_date}|{amount:.2f}|{norm_label}"
+    payload = base_payload if occurrence <= 1 else f"{base_payload}#{occurrence}"
+    return "woob_" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def _migrate_legacy_uuid_fitid(
+    conn: sqlite3.Connection,
+    local_id: int,
+    tx_date_str: str,
+    amount: float,
+    payee: str,
+    raw_label: str,
+    deterministic_fitid: str,
+    is_coming: bool,
+    consumed_ids: set[int],
+) -> None:
+    """Upgrade an existing ephemeral UUID FITID in DB to its deterministic FITID cleanly."""
+    target_fitid = (
+        f"pending_{deterministic_fitid}"
+        if (is_coming and not deterministic_fitid.startswith("pending_"))
+        else deterministic_fitid
+    )
+    already = conn.execute(
+        "SELECT id FROM transactions WHERE account_id = ? AND fitid IN (?, ?) LIMIT 1",
+        (local_id, target_fitid, deterministic_fitid),
+    ).fetchone()
+    if already:
+        consumed_ids.add(int(already["id"]))
+        return
+
+    norm_incoming = _normalize_woob_label(raw_label or payee).lower()
+    norm_payee = _normalize_woob_label(payee).lower()
+    candidates = conn.execute(
+        """
+        SELECT id, date, payee, memo, fitid
+        FROM transactions
+        WHERE account_id = ?
+          AND date = ?
+          AND ABS(amount - ?) < 0.005
+          AND fitid IS NOT NULL
+          AND fitid != ''
+        ORDER BY id ASC
+        """,
+        (local_id, tx_date_str, amount),
+    ).fetchall()
+
+    for cand in candidates:
+        cid = int(cand["id"])
+        if cid in consumed_ids:
+            continue
+        c_fitid = str(cand["fitid"] or "").strip()
+        if not _UUID_FITID_RE.match(c_fitid):
+            continue
+        if is_coming and not c_fitid.startswith("pending_"):
+            continue
+        if (not is_coming) and c_fitid.startswith("pending_"):
+            continue
+
+        c_memo = _normalize_woob_label(cand["memo"] or "").lower()
+        c_payee = _normalize_woob_label(cand["payee"] or "").lower()
+        if (
+            c_memo == norm_incoming
+            or c_payee == norm_payee
+            or (norm_payee and norm_payee in (c_memo or c_payee))
+            or (c_payee and c_payee in norm_incoming)
+        ):
+            conn.execute("UPDATE transactions SET fitid = ? WHERE id = ?", (target_fitid, cid))
+            consumed_ids.add(cid)
+            return
 
 
 def _is_auth_exception(exc: BaseException) -> bool:
@@ -674,6 +762,9 @@ def _sync_single_backend(
             last_ofx_date = date.fromisoformat(str(last_ofx_row["max_dt"])[:10])
             ofx_cutoff = last_ofx_date - timedelta(days=3)
 
+        seen_fp_counts: dict[tuple[bool, str, float, str], int] = {}
+        consumed_db_ids: set[int] = set()
+
         for tr, is_coming in _iter_account_transactions_ordered(backend, acc):
             tx_date_str = _normalize_woob_date(getattr(tr, "date", None) or getattr(tr, "rdate", None))
             tx_dt = date.fromisoformat(tx_date_str)
@@ -713,7 +804,22 @@ def _sync_single_backend(
                     skipped += 1
                     continue
 
-            fitid = _build_woob_fitid(woob_id, tr, tx_date_str, amount, raw_label)
+            fp_key = (is_coming, tx_date_str, amount, _normalize_woob_label(raw_label))
+            occ = seen_fp_counts.get(fp_key, 0) + 1
+            seen_fp_counts[fp_key] = occ
+
+            fitid = _build_woob_fitid(woob_id, tr, tx_date_str, amount, raw_label, occurrence=occ)
+            _migrate_legacy_uuid_fitid(
+                conn,
+                local_id=local_id,
+                tx_date_str=tx_date_str,
+                amount=amount,
+                payee=payee,
+                raw_label=raw_label,
+                deterministic_fitid=fitid,
+                is_coming=is_coming,
+                consumed_ids=consumed_db_ids,
+            )
             outcome = process_imported_bank_transaction(
                 conn,
                 account_id=local_id,
@@ -863,7 +969,7 @@ def sync_all_accounts(db_path: str | None = None, backend_name: str | None = Non
 
     target_db = db_path or DEFAULT_DB_PATH
     try:
-        with db_session(target_db) as conn:
+        with _woob_sync_lock, db_session(target_db) as conn:
             return _sync_loaded_backends(conn, backends)
     except Exception as exc:
         err_msg = _extract_error_message(exc)
@@ -1106,7 +1212,7 @@ class RenewalManager:
                 message="Accès validé ! Synchronisation des opérations en cours...",
                 accounts_found=discovered,
             )
-            with db_session(db_path) as conn:
+            with _woob_sync_lock, db_session(db_path) as conn:
                 sync_res = _sync_loaded_backends(conn, backends)
 
             summary = _format_sync_summary(
