@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py database.py sync_bank.py update_woob.py exemple_mensualites.csv ./
 COPY services/ ./services/
+COPY static/ ./static/
 COPY templates/ ./templates/
 
 RUN mkdir -p /app/data /app/woob_data

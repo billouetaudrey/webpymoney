@@ -31,7 +31,7 @@ Application web de gestion de finances personnelles inspirée de **Microsoft Mon
   - **Évolution du solde** (courbe réel + prévisions mensualités, soldes de fin de mois et détail mensuel).
   - **Analyse & Évolution par banque** (soldes actuels, revenus/dépenses, courbes comparées et synthèse par établissement bancaire, filtrable par banque ou par compte).
 - **Catégories & Budgets** : budgets mensuels, suivi de consommation, règles de mots-clés OFX.
-- **Interface responsive** : Bootstrap 5.3 + Bootstrap Icons + Plotly.js via CDN, thème clair/sombre persistant.
+- **Interface responsive & Progressive Web App (PWA)** : Bootstrap 5.3 + Bootstrap Icons + Plotly.js via CDN, thème clair/sombre persistant, installable nativement sur Android Chrome / mobile / desktop (`/manifest.webmanifest`, Service Worker `/sw.js` avec page hors-ligne, icônes `static/icons/` incluant `maskable` et `apple-touch-icon`, mode `standalone` sans barre d'adresse).
 
 ## Lancement rapide avec Docker
 

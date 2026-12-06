@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}WebPyMoney{% endblock %} — Gestion financière</title>
 
+  <!-- PWA Manifest & Mobile Integration -->
+  <link rel="manifest" href="{{ url_for('manifest_webmanifest') }}">
+  <meta name="theme-color" content="#0d6efd">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="WebPyMoney">
+  <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+
   <script>
     (function () {
       const saved = localStorage.getItem("pymoney_theme");
@@ -234,6 +244,9 @@
           </button>
           <button type="button" class="btn btn-outline-info btn-sm d-lg-none" data-bs-toggle="modal" data-bs-target="#modalImportRevolut" title="Importer Revolut CSV">
             <i class="bi bi-filetype-csv"></i>
+          </button>
+          <button type="button" class="btn btn-outline-primary btn-sm d-none js-pwa-install-btn" title="Installer WebPyMoney sur l'appareil">
+            <i class="bi bi-download me-1"></i><span class="d-none d-sm-inline">Installer l'app</span>
           </button>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="themeToggleBtn" title="Basculer thème clair/sombre">
             <i class="bi bi-moon-stars" id="themeToggleIcon"></i>
@@ -1282,6 +1295,34 @@
         if (modeEl && d.pdfMode) modeEl.value = d.pdfMode;
       });
     }
+
+    // PWA Service Worker registration & Android Chrome install prompt
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch((err) => {
+        console.warn("SW registration skipped:", err);
+      });
+    }
+
+    let deferredInstallPrompt = null;
+    const pwaInstallBtns = document.querySelectorAll(".js-pwa-install-btn");
+    window.addEventListener("beforeinstallprompt", (ev) => {
+      ev.preventDefault();
+      deferredInstallPrompt = ev;
+      pwaInstallBtns.forEach((b) => b.classList.remove("d-none"));
+    });
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      pwaInstallBtns.forEach((b) => b.classList.add("d-none"));
+    });
+    pwaInstallBtns.forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice.catch(() => {});
+        deferredInstallPrompt = null;
+        pwaInstallBtns.forEach((b) => b.classList.add("d-none"));
+      });
+    });
   });
 </script>
 {% block scripts %}{% endblock %}

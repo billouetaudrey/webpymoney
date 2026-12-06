@@ -20,6 +20,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_from_directory,
     url_for,
 )
 from plotly.utils import PlotlyJSONEncoder
@@ -1105,7 +1106,7 @@ def create_app(db_path: str | None = None) -> Flask:
     @app.before_request
     def auto_process_recurring() -> None:
         """Automatically materialize due recurring transactions on page visits."""
-        if request.endpoint == "static":
+        if request.endpoint in ("static", "manifest_webmanifest", "service_worker"):
             return
         with db_session(app.config["DATABASE"]) as conn:
             process_due_recurring(conn, as_of=date.today(), only_auto=True)
@@ -1168,6 +1169,26 @@ def create_app(db_path: str | None = None) -> Flask:
             "woob_backends": woob_backends,
             "woob_expired_backends": woob_expired_backends,
         }
+
+    # ------------------------------------------------------------------
+    # PWA Manifest & Service Worker
+    # ------------------------------------------------------------------
+    @app.route("/manifest.webmanifest")
+    def manifest_webmanifest():
+        """Serve the Web App Manifest with the standard MIME type."""
+        static_dir = os.path.join(app.root_path, "static")
+        resp = send_from_directory(static_dir, "manifest.json", mimetype="application/manifest+json")
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    @app.route("/sw.js")
+    def service_worker():
+        """Serve the Service Worker from root scope cleanly."""
+        static_dir = os.path.join(app.root_path, "static")
+        resp = send_from_directory(static_dir, "sw.js", mimetype="application/javascript")
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        resp.headers["Service-Worker-Allowed"] = "/"
+        return resp
 
     # ------------------------------------------------------------------
     # Dashboard & Accounts
