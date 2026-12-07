@@ -92,11 +92,11 @@
       <input type="month" name="month" class="form-control form-control-sm" value="{{ filters.month }}">
     </div>
     <div class="col-6 col-md-1">
-      <label class="form-label small text-body-secondary mb-1">Pointage</label>
+      <label class="form-label small text-body-secondary mb-1">Rapproch. (R)</label>
       <select name="reconciled" class="form-select form-select-sm">
         <option value="all" {% if filters.reconciled == 'all' %}selected{% endif %}>Tous</option>
-        <option value="yes" {% if filters.reconciled == 'yes' %}selected{% endif %}>Pointés</option>
-        <option value="no" {% if filters.reconciled == 'no' %}selected{% endif %}>À pointer</option>
+        <option value="yes" {% if filters.reconciled == 'yes' %}selected{% endif %}>Rapprochées (R)</option>
+        <option value="no" {% if filters.reconciled == 'no' %}selected{% endif %}>À rapprocher</option>
       </select>
     </div>
     <div class="col-6 col-md-2">

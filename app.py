@@ -2105,7 +2105,13 @@ def create_app(db_path: str | None = None) -> Flask:
         tx_type = request.args.get("tx_type") or "all"
         month_filter = (request.args.get("month") or "").strip()
         search_q = (request.args.get("q") or "").strip()
-        reconciled = request.args.get("reconciled") or "all"
+        raw_reconciled = (request.args.get("reconciled") or "all").strip().lower()
+        if raw_reconciled in ("1", "yes"):
+            reconciled = "yes"
+        elif raw_reconciled in ("0", "no"):
+            reconciled = "no"
+        else:
+            reconciled = "all"
 
         clauses = ["a.is_archived = 0"]
         params: list[Any] = []
@@ -2130,9 +2136,9 @@ def create_app(db_path: str | None = None) -> Flask:
             like_pattern = f"%{search_q.lower()}%"
             params.extend([like_pattern, like_pattern])
         if reconciled == "yes":
-            clauses.append("t.is_reconciled = 1")
+            clauses.append("COALESCE(t.is_reconciled, 0) = 1")
         elif reconciled == "no":
-            clauses.append("t.is_reconciled = 0")
+            clauses.append("COALESCE(t.is_reconciled, 0) = 0")
 
         with db_session(app.config["DATABASE"]) as conn:
             rows = conn.execute(
