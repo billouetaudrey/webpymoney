@@ -55,6 +55,13 @@ from services.scheduler import (
     process_due_recurring,
 )
 from services import enablebanking_sync, woob_sync
+from services.telegram_notifier import (
+    build_sync_notification_text,
+    get_telegram_settings,
+    notify_sync_result,
+    save_telegram_settings,
+    send_telegram_message,
+)
 
 FRENCH_MONTHS = [
     "",
@@ -1116,6 +1123,7 @@ def create_app(db_path: str | None = None) -> Flask:
         """Inject accounts summary, categories, and date helpers into all templates."""
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=False)
+            telegram_settings = get_telegram_settings(conn)
             categories = get_categories(conn)
         total_balance = round(sum(float(a["current_balance"]) for a in accounts), 2)
         linked_accounts = [a for a in accounts if a.get("woob_account_id")]
@@ -2895,6 +2903,7 @@ def create_app(db_path: str | None = None) -> Flask:
 
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=False)
+            telegram_settings = get_telegram_settings(conn)
 
         linked_by_woob = {
             a["woob_account_id"]: a
@@ -2934,6 +2943,7 @@ def create_app(db_path: str | None = None) -> Flask:
             eb_status=eb_status,
             eb_default_redirect_url=request.url_root.rstrip("/") + url_for("bank_enablebanking_callback"),
             selected_bank=selected_bank,
+            telegram_settings=telegram_settings,
         )
 
     @app.route("/bank/configure", methods=["POST"])
@@ -3065,6 +3075,19 @@ def create_app(db_path: str | None = None) -> Flask:
         backend_name = (request.form.get("backend_name") or "").strip() or None
         if backend_name == "enablebanking":
             eb_res = enablebanking_sync.sync_enablebanking_accounts(app.config["DATABASE"])
+            with db_session(app.config["DATABASE"]) as conn:
+                eb_alerts = list(getattr(eb_res, "alerts", []) or [])
+                if eb_res.status == "expired" and "Revolut (Enable Banking) expiré" not in eb_alerts:
+                    eb_alerts.append("Revolut (Enable Banking) expiré")
+                notify_sync_result(
+                    conn,
+                    {
+                        "added_count": int(getattr(eb_res, "added_count", eb_res.imported_count) or 0),
+                        "added_transactions": list(getattr(eb_res, "added_transactions", []) or []),
+                        "synced_at": getattr(eb_res, "synced_at", "") or datetime.now().isoformat(timespec="seconds"),
+                        "alerts": eb_alerts,
+                    },
+                )
             if eb_res.status == "ok":
                 is_changed = eb_res.imported_count > 0 or eb_res.reconciled_count > 0
                 flash(eb_res.message, "success" if is_changed else "info")
@@ -3084,6 +3107,28 @@ def create_app(db_path: str | None = None) -> Flask:
             if backend_name is None and enablebanking_sync.get_status().get("has_session")
             else None
         )
+
+        # Send Telegram report if enabled (errors are handled safely inside notifier)
+        added_txs = list(getattr(result, "added_transactions", []) or [])
+        added_count = int(getattr(result, "added_count", result.imported_count) or 0)
+        alerts = list(getattr(result, "alerts", []) or [])
+        synced_at = getattr(result, "synced_at", "") or datetime.now().isoformat(timespec="seconds")
+        if eb_res:
+            added_txs.extend(list(getattr(eb_res, "added_transactions", []) or []))
+            added_count += int(getattr(eb_res, "added_count", eb_res.imported_count) or 0)
+            alerts.extend(list(getattr(eb_res, "alerts", []) or []))
+            if eb_res.status == "expired":
+                alerts.append("Revolut (Enable Banking) expiré")
+        with db_session(app.config["DATABASE"]) as conn:
+            notify_sync_result(
+                conn,
+                {
+                    "added_count": added_count,
+                    "added_transactions": added_txs,
+                    "synced_at": synced_at,
+                    "alerts": alerts,
+                },
+            )
 
         if result.status == "ok":
             is_changed = result.imported_count > 0 or result.reconciled_count > 0
@@ -3144,6 +3189,73 @@ def create_app(db_path: str | None = None) -> Flask:
         except Exception as exc:
             flash(f"Erreur configuration Enable Banking : {exc}", "danger")
         return redirect(url_for("bank_connect", bank="revolut"))
+
+    @app.route("/settings/telegram", methods=["POST"])
+    def save_telegram_settings_route():
+        payload = {
+            "tg_enabled": "1" if request.form.get("tg_enabled") else "0",
+            "tg_bot_token": request.form.get("tg_bot_token") or "",
+            "tg_chat_id": request.form.get("tg_chat_id") or "",
+            "tg_notify_only_if_new": "1" if request.form.get("tg_notify_only_if_new") else "0",
+            "tg_show_balances": "1" if request.form.get("tg_show_balances") else "0",
+            "tg_show_sync_time": "1" if request.form.get("tg_show_sync_time") else "0",
+            "tg_show_added_details": "1" if request.form.get("tg_show_added_details") else "0",
+            "tg_account_ids": request.form.getlist("tg_account_ids"),
+        }
+        with db_session(app.config["DATABASE"]) as conn:
+            save_telegram_settings(conn, payload)
+        flash("Paramètres de notifications Telegram enregistrés.", "success")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/settings/telegram/test", methods=["POST"])
+    def test_telegram_settings_route():
+        with db_session(app.config["DATABASE"]) as conn:
+            cfg = get_telegram_settings(conn)
+            if "tg_chat_id" in request.form:
+                submitted_token = (request.form.get("tg_bot_token") or "").strip()
+                if submitted_token:
+                    cfg["tg_bot_token"] = submitted_token
+                cfg["tg_chat_id"] = (request.form.get("tg_chat_id") or "").strip()
+                cfg["tg_show_balances"] = "1" if request.form.get("tg_show_balances") else "0"
+                cfg["tg_show_sync_time"] = "1" if request.form.get("tg_show_sync_time") else "0"
+                cfg["tg_show_added_details"] = "1" if request.form.get("tg_show_added_details") else "0"
+                cfg["tg_account_ids"] = [
+                    int(x) for x in request.form.getlist("tg_account_ids") if str(x).strip().isdigit()
+                ]
+
+            last_sync_row = conn.execute(
+                "SELECT MAX(last_synced_at) AS ts FROM accounts WHERE is_archived = 0"
+            ).fetchone()
+            synced_at = (
+                (last_sync_row["ts"] if last_sync_row and last_sync_row["ts"] else None)
+                or datetime.now().isoformat(timespec="seconds")
+            )
+
+            recent_rows = conn.execute(
+                """
+                SELECT t.account_id, a.name AS account_name, t.date, t.payee, t.amount
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                WHERE a.is_archived = 0 AND t.source IN ('woob', 'ofx', 'csv')
+                ORDER BY t.date DESC, t.id DESC
+                LIMIT 5
+                """
+            ).fetchall()
+            sample_txs = [dict(r) for r in recent_rows]
+            test_payload = {
+                "added_count": len(sample_txs),
+                "added_transactions": sample_txs,
+                "synced_at": synced_at,
+                "alerts": [],
+            }
+            text = build_sync_notification_text(conn, test_payload, settings=cfg, is_test=True)
+            ok, msg = send_telegram_message(cfg["tg_bot_token"], cfg["tg_chat_id"], text)
+
+        if ok:
+            flash("Notification Telegram de test envoyée avec succès !", "success")
+        else:
+            flash(f"Échec de l'envoi du test Telegram : {msg}", "danger")
+        return redirect(url_for("bank_connect"))
 
     @app.route("/bank/enablebanking/auth", methods=["POST"])
     def bank_enablebanking_auth():

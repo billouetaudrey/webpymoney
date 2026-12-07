@@ -1,0 +1,329 @@
+"""Telegram notification service for bank synchronization reports."""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+import requests
+
+from database import get_accounts_with_balances, get_app_setting, set_app_setting
+
+TELEGRAM_API_BASE = "https://api.telegram.org"
+TELEGRAM_MAX_LEN = 4000
+
+TELEGRAM_SETTING_DEFAULTS: dict[str, Any] = {
+    "tg_enabled": "0",
+    "tg_bot_token": "",
+    "tg_chat_id": "",
+    "tg_notify_only_if_new": "1",
+    "tg_show_balances": "1",
+    "tg_show_sync_time": "1",
+    "tg_show_added_details": "1",
+    "tg_account_ids": [],
+}
+
+
+def _norm_flag(val: Any, default: str = "0") -> str:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return "1" if val else "0"
+    text = str(val).strip().lower()
+    if text in ("1", "true", "on", "yes"):
+        return "1"
+    if text in ("0", "false", "off", "no", ""):
+        return "0"
+    return default
+
+
+def _norm_account_ids(raw: Any) -> list[int]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    out: list[int] = []
+    for item in raw:
+        try:
+            val = int(item)
+            if val not in out:
+                out.append(val)
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Load Telegram settings from app_settings with env var fallbacks."""
+    stored_token = str(get_app_setting(conn, "tg_bot_token", "") or "").strip()
+    env_token = str(os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    effective_token = stored_token or env_token
+
+    stored_chat = str(get_app_setting(conn, "tg_chat_id", "") or "").strip()
+    env_chat = str(os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    effective_chat = stored_chat or env_chat
+
+    return {
+        "tg_enabled": _norm_flag(get_app_setting(conn, "tg_enabled", "0"), "0"),
+        "tg_bot_token": effective_token,
+        "tg_has_stored_token": bool(stored_token),
+        "tg_has_env_token": bool(env_token and not stored_token),
+        "tg_chat_id": effective_chat,
+        "tg_notify_only_if_new": _norm_flag(get_app_setting(conn, "tg_notify_only_if_new", "1"), "1"),
+        "tg_show_balances": _norm_flag(get_app_setting(conn, "tg_show_balances", "1"), "1"),
+        "tg_show_sync_time": _norm_flag(get_app_setting(conn, "tg_show_sync_time", "1"), "1"),
+        "tg_show_added_details": _norm_flag(get_app_setting(conn, "tg_show_added_details", "1"), "1"),
+        "tg_account_ids": _norm_account_ids(get_app_setting(conn, "tg_account_ids", [])),
+    }
+
+
+def save_telegram_settings(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist Telegram settings into app_settings, preserving stored token when omitted."""
+    set_app_setting(conn, "tg_enabled", _norm_flag(payload.get("tg_enabled"), "0"))
+
+    submitted_token = str(payload.get("tg_bot_token") or "").strip()
+    if submitted_token:
+        set_app_setting(conn, "tg_bot_token", submitted_token)
+
+    set_app_setting(conn, "tg_chat_id", str(payload.get("tg_chat_id") or "").strip())
+    set_app_setting(conn, "tg_notify_only_if_new", _norm_flag(payload.get("tg_notify_only_if_new"), "0"))
+    set_app_setting(conn, "tg_show_balances", _norm_flag(payload.get("tg_show_balances"), "0"))
+    set_app_setting(conn, "tg_show_sync_time", _norm_flag(payload.get("tg_show_sync_time"), "0"))
+    set_app_setting(conn, "tg_show_added_details", _norm_flag(payload.get("tg_show_added_details"), "0"))
+    set_app_setting(conn, "tg_account_ids", _norm_account_ids(payload.get("tg_account_ids")))
+    return get_telegram_settings(conn)
+
+
+def _fmt_eur_tg(value: float, signed: bool = True) -> str:
+    amount = float(value)
+    if abs(amount) < 0.005:
+        amount = 0.0
+    if signed:
+        prefix = "+" if amount > 0 else ("-" if amount < 0 else "")
+    else:
+        prefix = "-" if amount < 0 else ""
+    formatted = f"{abs(amount):,.2f}".replace(",", " ").replace(".", ",")
+    return f"{prefix}{formatted} €"
+
+
+def _fmt_sync_timestamp(raw_ts: str | None) -> str:
+    if raw_ts:
+        try:
+            dt = datetime.fromisoformat(str(raw_ts)[:19])
+            return dt.strftime("%d/%m/%Y à %H:%M")
+        except ValueError:
+            pass
+    return datetime.now().strftime("%d/%m/%Y à %H:%M")
+
+
+def _fmt_short_date(raw_date: str | None) -> str:
+    if raw_date and len(str(raw_date)) >= 10:
+        parts = str(raw_date)[:10].split("-")
+        if len(parts) == 3:
+            return f"{parts[2]}/{parts[1]}"
+    return str(raw_date or "")
+
+
+def send_telegram_message(bot_token: str, chat_id: str, text: str) -> tuple[bool, str]:
+    """Send an HTML message via Telegram Bot API without raising on errors."""
+    token = (bot_token or "").strip()
+    target_chat = (chat_id or "").strip()
+    if not token:
+        return False, "Bot Token Telegram manquant."
+    if not target_chat:
+        return False, "Chat ID Telegram manquant."
+
+    safe_text = text if len(text) <= 4096 else (text[:4080].rstrip() + "\n…")
+    url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
+    try:
+        resp = requests.post(
+            url,
+            json={
+                "chat_id": target_chat,
+                "text": safe_text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                if data.get("ok"):
+                    return True, "Notification Telegram envoyée."
+                return False, str(data.get("description") or "Réponse Telegram invalide.")
+            except ValueError:
+                return True, "Notification Telegram envoyée."
+
+        err_desc = f"HTTP {resp.status_code}"
+        try:
+            data = resp.json()
+            if data.get("description"):
+                err_desc = f"{err_desc} : {data['description']}"
+        except ValueError:
+            if resp.text:
+                err_desc = f"{err_desc} : {resp.text[:200]}"
+        return False, err_desc
+    except Exception as exc:
+        return False, f"Erreur réseau Telegram : {exc}"
+
+
+def _filter_added_transactions(
+    sync_result: dict[str, Any],
+    selected_ids: list[int],
+) -> tuple[list[dict[str, Any]], int]:
+    txs = list(sync_result.get("added_transactions") or [])
+    if selected_ids:
+        id_set = set(selected_ids)
+        filtered = [t for t in txs if int(t.get("account_id") or 0) in id_set]
+        return filtered, len(filtered)
+    raw_count = sync_result.get("added_count")
+    count = int(raw_count) if raw_count is not None else len(txs)
+    return txs, count
+
+
+def build_sync_notification_text(
+    conn: sqlite3.Connection,
+    sync_result: dict[str, Any],
+    settings: dict[str, Any] | None = None,
+    is_test: bool = False,
+) -> str:
+    """Build a mobile-friendly HTML Telegram message honoring user toggles."""
+    cfg = settings or get_telegram_settings(conn)
+    selected_ids = _norm_account_ids(cfg.get("tg_account_ids"))
+
+    all_accounts = get_accounts_with_balances(conn, include_archived=False)
+    if selected_ids:
+        id_set = set(selected_ids)
+        accounts = [a for a in all_accounts if int(a["id"]) in id_set]
+    else:
+        accounts = all_accounts
+
+    lines: list[str] = []
+    if is_test:
+        lines.append("🧪 <b>[TEST] WebPyMoney — Synchro bancaire</b>")
+    else:
+        lines.append("🏦 <b>WebPyMoney — Synchro bancaire</b>")
+
+    if cfg.get("tg_show_sync_time") == "1":
+        ts_str = _fmt_sync_timestamp(sync_result.get("synced_at"))
+        lines.append(f"🕒 <b>Dernière synchro :</b> {html.escape(ts_str)}")
+
+    # Balances + DSP2 alerts
+    dsp2_warnings: list[str] = []
+    for a in accounts:
+        days = a.get("consent_days_left")
+        st = a.get("sync_status")
+        if st == "expired":
+            dsp2_warnings.append(f"{a['name']} (expiré)")
+        elif days is not None and days < 7:
+            dsp2_warnings.append(f"{a['name']} ({days} j)")
+    for alert in sync_result.get("alerts") or []:
+        alert_txt = str(alert).strip()
+        if alert_txt and alert_txt not in dsp2_warnings:
+            dsp2_warnings.append(alert_txt)
+
+    if cfg.get("tg_show_balances") == "1" and accounts:
+        lines.append("")
+        lines.append("💳 <b>Soldes des comptes :</b>")
+        for acc in accounts:
+            bal_str = _fmt_eur_tg(float(acc["current_balance"]), signed=True)
+            lines.append(f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(bal_str)}</code>")
+        if len(accounts) > 1:
+            total_bal = sum(float(a["current_balance"]) for a in accounts)
+            lines.append(f"💰 <b>Total :</b> <code>{html.escape(_fmt_eur_tg(total_bal, signed=True))}</code>")
+
+    if dsp2_warnings:
+        lines.append("")
+        lines.append(f"⚠️ <b>DSP2 à renouveler :</b> {html.escape(', '.join(dsp2_warnings))}")
+
+    # Added operations summary & line-by-line details
+    detail_lines: list[str] = []
+    if cfg.get("tg_show_added_details") == "1":
+        added_txs, added_count = _filter_added_transactions(sync_result, selected_ids)
+        lines.append("")
+        lines.append(f"📥 <b>Opérations ajoutées :</b> {added_count}")
+        if added_txs:
+            credits = sum(float(t["amount"]) for t in added_txs if float(t["amount"]) > 0)
+            debits = sum(abs(float(t["amount"])) for t in added_txs if float(t["amount"]) < 0)
+            net = credits - debits
+            if credits > 0:
+                lines.append(f"➕ Crédits : <code>{html.escape(_fmt_eur_tg(credits, signed=True))}</code>")
+            if debits > 0:
+                lines.append(f"➖ Débits : <code>{html.escape(_fmt_eur_tg(-debits, signed=True))}</code>")
+            lines.append(f"📊 Solde des ajouts : <code>{html.escape(_fmt_eur_tg(net, signed=True))}</code>")
+
+            max_items = 15
+            for t in added_txs[:max_items]:
+                d_fr = _fmt_short_date(t.get("date"))
+                payee = html.escape(str(t.get("payee") or "Opération")[:42])
+                amt_str = html.escape(_fmt_eur_tg(float(t["amount"]), signed=True))
+                acc_name = html.escape(str(t.get("account_name") or ""))
+                suffix = f" ({acc_name})" if acc_name else ""
+                detail_lines.append(f"• {d_fr} | {payee} : <code>{amt_str}</code>{suffix}")
+            if len(added_txs) > max_items:
+                detail_lines.append(f"<i>+ {len(added_txs) - max_items} autre(s) opération(s)</i>")
+
+    base_text = "\n".join(lines)
+    if not detail_lines:
+        return base_text[:TELEGRAM_MAX_LEN]
+
+    # Assemble with safe truncation below Telegram's 4096-char limit
+    kept_details: list[str] = []
+    for idx, dline in enumerate(detail_lines):
+        candidate = base_text + "\n" + "\n".join(kept_details + [dline])
+        if len(candidate) > TELEGRAM_MAX_LEN - 45:
+            remaining = len(detail_lines) - idx
+            kept_details.append(f"<i>… + {remaining} autre(s) ligne(s) tronquée(s)</i>")
+            break
+        kept_details.append(dline)
+
+    return base_text + "\n" + "\n".join(kept_details)
+
+
+def notify_sync_result(
+    conn: sqlite3.Connection,
+    sync_result: dict[str, Any],
+    force: bool = False,
+) -> tuple[bool, str]:
+    """Evaluate Telegram rules and send the sync notification if applicable."""
+    try:
+        cfg = get_telegram_settings(conn)
+        if not force and cfg["tg_enabled"] != "1":
+            return False, "Notifications Telegram désactivées."
+
+        if not cfg["tg_bot_token"] or not cfg["tg_chat_id"]:
+            return False, "Bot Token ou Chat ID Telegram non configuré."
+
+        selected_ids = _norm_account_ids(cfg.get("tg_account_ids"))
+        _, added_count = _filter_added_transactions(sync_result, selected_ids)
+
+        has_critical_alert = bool(sync_result.get("alerts"))
+        if not has_critical_alert:
+            all_accounts = get_accounts_with_balances(conn, include_archived=False)
+            id_set = set(selected_ids) if selected_ids else None
+            for acc in all_accounts:
+                if id_set is not None and int(acc["id"]) not in id_set:
+                    continue
+                if acc.get("sync_status") == "expired" or (
+                    acc.get("consent_days_left") is not None and acc["consent_days_left"] < 7
+                ):
+                    has_critical_alert = True
+                    break
+
+        if not force and cfg["tg_notify_only_if_new"] == "1" and added_count == 0 and not has_critical_alert:
+            return False, "Aucune nouvelle opération à notifier."
+
+        text = build_sync_notification_text(conn, sync_result, settings=cfg, is_test=force)
+        return send_telegram_message(cfg["tg_bot_token"], cfg["tg_chat_id"], text)
+    except Exception as exc:
+        return False, f"Erreur interne notification Telegram : {exc}"

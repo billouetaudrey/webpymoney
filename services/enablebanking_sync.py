@@ -47,6 +47,10 @@ class EnableBankingSyncResult:
     discovered_accounts: list[dict[str, Any]] = field(default_factory=list)
     message: str = ""
     min_consent_days_left: int | None = None
+    added_count: int = 0
+    added_transactions: list[dict[str, Any]] = field(default_factory=list)
+    synced_at: str = ""
+    alerts: list[str] = field(default_factory=list)
 
 
 def _get_workdir() -> str:
@@ -585,6 +589,7 @@ def _sync_single_eb_account(
     reconciled = 0
     advanced_recurring = 0
     skipped = 0
+    added_transactions: list[dict[str, Any]] = []
     seen_fp_counts: dict[tuple[bool, str, float, str], int] = {}
 
     for tx in all_txs:
@@ -624,6 +629,15 @@ def _sync_single_eb_account(
         )
         if outcome.action == "imported":
             imported += 1
+            added_transactions.append(
+                {
+                    "account_id": local_id,
+                    "account_name": str(local_acc["name"] or ""),
+                    "date": tx_date_str,
+                    "payee": payee,
+                    "amount": amount,
+                }
+            )
         elif outcome.action == "reconciled":
             reconciled += 1
         else:
@@ -650,7 +664,7 @@ def _sync_single_eb_account(
         """,
         (now_iso, local_id),
     )
-    return imported, reconciled, advanced_recurring, skipped
+    return imported, reconciled, advanced_recurring, skipped, added_transactions
 
 
 def sync_enablebanking_accounts(db_path: str | None = None) -> EnableBankingSyncResult:
@@ -686,6 +700,7 @@ def sync_enablebanking_accounts(db_path: str | None = None) -> EnableBankingSync
         advanced_recurring = 0
         skipped = 0
         synced = 0
+        added_transactions_total: list[dict[str, Any]] = []
         now_iso = datetime.now().isoformat(timespec="seconds")
 
         try:
@@ -694,12 +709,13 @@ def sync_enablebanking_accounts(db_path: str | None = None) -> EnableBankingSync
                 uid = raw_id[3:] if raw_id.startswith("eb:") else raw_id
                 if not uid:
                     continue
-                imp, rec, adv, skp = _sync_single_eb_account(conn, row, uid, cfg, now_iso)
+                imp, rec, adv, skp, added_txs = _sync_single_eb_account(conn, row, uid, cfg, now_iso)
                 imported += imp
                 reconciled += rec
                 advanced_recurring += adv
                 skipped += skp
                 synced += 1
+                added_transactions_total.extend(added_txs)
 
             if synced > 0:
                 detect_cross_account_transfers(conn)
@@ -732,6 +748,10 @@ def sync_enablebanking_accounts(db_path: str | None = None) -> EnableBankingSync
             except ValueError:
                 pass
 
+        alerts: list[str] = []
+        if min_days is not None and min_days < 7:
+            alerts.append(f"Revolut DSP2 expire dans {min_days} jour(s)")
+
         return EnableBankingSyncResult(
             status="ok",
             imported_count=imported,
@@ -745,4 +765,8 @@ def sync_enablebanking_accounts(db_path: str | None = None) -> EnableBankingSync
                 f"{reconciled} rapprochée(s), {skipped} ignorée(s)."
             ),
             min_consent_days_left=min_days,
+            added_count=imported,
+            added_transactions=added_transactions_total,
+            synced_at=now_iso,
+            alerts=alerts,
         )

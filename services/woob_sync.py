@@ -130,6 +130,10 @@ class WoobSyncResult:
     message: str = ""
     min_consent_days_left: int | None = None
     expired_backends: list[str] = field(default_factory=list)
+    added_count: int = 0
+    added_transactions: list[dict[str, Any]] = field(default_factory=list)
+    synced_at: str = ""
+    alerts: list[str] = field(default_factory=list)
 
 
 def _format_sync_summary(
@@ -750,14 +754,15 @@ def _sync_single_backend(
     conn: sqlite3.Connection,
     backend: Module,
     now_iso: str,
-) -> tuple[int, int, int, int, int, list[dict[str, Any]]]:
-    """Synchronize one loaded Woob backend into SQLite; returns counters and discovered accounts."""
+) -> tuple[int, int, int, int, int, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Synchronize one loaded Woob backend into SQLite; returns counters, discovered accounts, and added txs."""
     imported = 0
     reconciled = 0
     advanced_recurring = 0
     skipped = 0
     accounts_synced = 0
     discovered: list[dict[str, Any]] = []
+    added_transactions: list[dict[str, Any]] = []
 
     for acc in backend.iter_accounts():
         info = _serialize_woob_account(acc, backend.name)
@@ -860,6 +865,15 @@ def _sync_single_backend(
             )
             if outcome.action == "imported":
                 imported += 1
+                added_transactions.append(
+                    {
+                        "account_id": local_id,
+                        "account_name": str(local_acc["name"] or ""),
+                        "date": tx_date_str,
+                        "payee": payee,
+                        "amount": amount,
+                    }
+                )
             elif outcome.action == "reconciled":
                 reconciled += 1
             else:
@@ -878,7 +892,7 @@ def _sync_single_backend(
         )
         accounts_synced += 1
 
-    return imported, reconciled, advanced_recurring, skipped, accounts_synced, discovered
+    return imported, reconciled, advanced_recurring, skipped, accounts_synced, discovered, added_transactions
 
 
 def _sync_loaded_backends(
@@ -892,6 +906,7 @@ def _sync_loaded_backends(
     skipped_total = 0
     accounts_synced = 0
     discovered: list[dict[str, Any]] = []
+    added_transactions_total: list[dict[str, Any]] = []
     expired_backends: list[str] = []
     backend_errors: list[str] = []
     synced_backend_names: set[str] = set()
@@ -899,13 +914,14 @@ def _sync_loaded_backends(
 
     for backend in backends:
         try:
-            imp, rec, adv, skp, cnt, disc = _sync_single_backend(conn, backend, now_iso)
+            imp, rec, adv, skp, cnt, disc, added_txs = _sync_single_backend(conn, backend, now_iso)
             imported_total += imp
             reconciled_total += rec
             advanced_recurring_total += adv
             skipped_total += skp
             accounts_synced += cnt
             discovered.extend(disc)
+            added_transactions_total.extend(added_txs)
             synced_backend_names.add(backend.name)
         except Exception as exc:
             err_msg = _extract_error_message(exc)
@@ -944,12 +960,20 @@ def _sync_loaded_backends(
             except ValueError:
                 pass
 
+    alerts: list[str] = []
+    for b in expired_backends:
+        alerts.append(f"Woob ({b}) expiré")
+    if min_days is not None and min_days < 7:
+        alerts.append(f"Consentement DSP2 expire dans {min_days} jour(s)")
+
     if backend_errors and accounts_synced == 0:
         return WoobSyncResult(
             status="expired" if expired_backends else "error",
             message=" | ".join(backend_errors),
             min_consent_days_left=min_days,
             expired_backends=expired_backends,
+            synced_at=now_iso,
+            alerts=alerts,
         )
 
     summary = _format_sync_summary(
@@ -972,6 +996,10 @@ def _sync_loaded_backends(
         message=msg,
         min_consent_days_left=min_days,
         expired_backends=expired_backends,
+        added_count=imported_total,
+        added_transactions=added_transactions_total,
+        synced_at=now_iso,
+        alerts=alerts,
     )
 
 
