@@ -71,3 +71,4 @@ Codes de retour de `sync_bank.py` :
 - `WOOB_WORKDIR` (répertoire de travail Woob, défaut : `./woob_data`)
 - `CA_WEBSITE`, `CA_LOGIN`, `CA_PASSWORD` (optionnels via `.env` pour préconfigurer `cragr`)
 - `WEBPYMONEY_SECRET_KEY` (clé secrète Flask)
+- **Distinction Compte courant / Épargne** : classement de chaque compte (courant ou épargne) avec totaux distincts discrets dans le menu latéral.

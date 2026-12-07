@@ -1127,6 +1127,22 @@ def create_app(db_path: str | None = None) -> Flask:
             telegram_settings = get_telegram_settings(conn)
             categories = get_categories(conn)
         total_balance = round(sum(float(a["current_balance"]) for a in accounts), 2)
+        checking_balance = round(
+            sum(
+                float(a["current_balance"])
+                for a in accounts
+                if not int(a.get("is_savings") or (1 if a.get("account_type") == "savings" else 0))
+            ),
+            2,
+        )
+        savings_balance = round(
+            sum(
+                float(a["current_balance"])
+                for a in accounts
+                if int(a.get("is_savings") or (1 if a.get("account_type") == "savings" else 0))
+            ),
+            2,
+        )
         linked_accounts = [a for a in accounts if a.get("woob_account_id")]
         days_list = [a["consent_days_left"] for a in linked_accounts if a.get("consent_days_left") is not None]
         woob_min_days_left = min(days_list) if days_list else None
@@ -1164,6 +1180,8 @@ def create_app(db_path: str | None = None) -> Flask:
             "nav_banks": nav_banks,
             "nav_categories": categories,
             "total_balance": total_balance,
+            "checking_balance": checking_balance,
+            "savings_balance": savings_balance,
             "today_iso": today.isoformat(),
             "current_year": today.year,
             "current_month": today.month,
@@ -1948,17 +1966,26 @@ def create_app(db_path: str | None = None) -> Flask:
         initial_balance = _safe_float(request.form.get("initial_balance"), 0.0)
         color = (request.form.get("color") or "#0d6efd").strip()
         show_savings_capacity = 1 if request.form.get("show_savings_capacity") else 0
+        raw_is_savings = request.form.get("is_savings")
+        if raw_is_savings in ("0", "1"):
+            is_savings = int(raw_is_savings)
+            if is_savings == 1 and account_type == "checking":
+                account_type = "savings"
+            elif is_savings == 0 and account_type == "savings":
+                account_type = "checking"
+        else:
+            is_savings = 1 if account_type == "savings" else 0
 
         with db_session(app.config["DATABASE"]) as conn:
             conn.execute(
                 """
                 INSERT INTO accounts (
                     name, bank_name, account_number, account_type, currency,
-                    initial_balance, color, show_savings_capacity
+                    initial_balance, color, show_savings_capacity, is_savings
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (name, bank_name, account_number, account_type, currency, initial_balance, color, show_savings_capacity),
+                (name, bank_name, account_number, account_type, currency, initial_balance, color, show_savings_capacity, is_savings),
             )
         flash(f"Compte « {name} » créé avec succès.", "success")
         return _safe_redirect("dashboard")
@@ -1987,7 +2014,7 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             existing = conn.execute(
                 """
-                SELECT name, bank_name, account_number, account_type, initial_balance, color, show_savings_capacity
+                SELECT name, bank_name, account_number, account_type, initial_balance, color, show_savings_capacity, is_savings
                 FROM accounts WHERE id = ?
                 """,
                 (account_id,),
@@ -2029,11 +2056,23 @@ def create_app(db_path: str | None = None) -> Flask:
             else:
                 show_savings_capacity = int(existing["show_savings_capacity"] or 0)
 
+            raw_is_savings = request.form.get("is_savings")
+            if raw_is_savings in ("0", "1"):
+                is_savings = int(raw_is_savings)
+                if is_savings == 1 and account_type == "checking":
+                    account_type = "savings"
+                elif is_savings == 0 and account_type == "savings":
+                    account_type = "checking"
+            elif "account_type" in request.form:
+                is_savings = 1 if account_type == "savings" else 0
+            else:
+                is_savings = int(existing["is_savings"] or 0)
+
             conn.execute(
                 """
                 UPDATE accounts
                 SET name = ?, bank_name = ?, account_number = ?, account_type = ?,
-                    initial_balance = ?, color = ?, show_savings_capacity = ?
+                    initial_balance = ?, color = ?, show_savings_capacity = ?, is_savings = ?
                 WHERE id = ?
                 """,
                 (
@@ -2044,6 +2083,7 @@ def create_app(db_path: str | None = None) -> Flask:
                     initial_balance,
                     color,
                     show_savings_capacity,
+                    is_savings,
                     account_id,
                 ),
             )

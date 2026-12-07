@@ -90,6 +90,7 @@ def init_db(db_path: str | None = None) -> None:
                 sync_status TEXT NOT NULL DEFAULT 'ok',
                 sync_error TEXT,
                 show_savings_capacity INTEGER NOT NULL DEFAULT 0,
+                is_savings INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
@@ -196,10 +197,23 @@ def init_db(db_path: str | None = None) -> None:
             ("sync_status", "ALTER TABLE accounts ADD COLUMN sync_status TEXT NOT NULL DEFAULT 'ok'"),
             ("sync_error", "ALTER TABLE accounts ADD COLUMN sync_error TEXT"),
             ("show_savings_capacity", "ALTER TABLE accounts ADD COLUMN show_savings_capacity INTEGER NOT NULL DEFAULT 0"),
+            ("is_savings", "ALTER TABLE accounts ADD COLUMN is_savings INTEGER NOT NULL DEFAULT 0"),
         ]
         for col_name, alter_sql in acc_migrations:
             if col_name not in acc_cols:
                 conn.execute(alter_sql)
+        if "is_savings" not in acc_cols:
+            conn.execute(
+                """
+                UPDATE accounts
+                SET is_savings = 1,
+                    account_type = CASE WHEN account_type = 'checking' THEN 'savings' ELSE account_type END
+                WHERE account_type = 'savings'
+                   OR LOWER(name) LIKE '%livret%'
+                   OR LOWER(name) LIKE '%epargne%'
+                   OR LOWER(name) LIKE '%épargne%'
+                """
+            )
 
         # Non-destructive column migration on existing transactions table
         tx_cols = {
