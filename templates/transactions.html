@@ -59,7 +59,7 @@
     </div>
   </div>
 
-  <form method="get" action="{{ url_for('transactions') }}" class="row g-2 align-items-end">
+  <form method="get" action="{{ url_for('transactions') }}" id="transactionsFilterForm" class="row g-2 align-items-end">
     <div class="col-md-2">
       <label class="form-label small text-body-secondary mb-1">Compte</label>
       <select name="account_id" class="form-select form-select-sm">
@@ -101,13 +101,10 @@
     </div>
     <div class="col-6 col-md-2">
       <label class="form-label small text-body-secondary mb-1">Recherche</label>
-      <input type="text" name="q" class="form-control form-control-sm" value="{{ filters.q }}" placeholder="Libellé ou note...">
+      <input type="text" name="q" id="txSearchInput" class="form-control form-control-sm" value="{{ filters.q }}" placeholder="Libellé ou note...">
     </div>
     <div class="col-md-1 d-flex gap-1">
-      <button type="submit" class="btn btn-primary btn-sm flex-grow-1" title="Filtrer">
-        <i class="bi bi-funnel"></i>
-      </button>
-      <a href="{{ url_for('transactions') }}" class="btn btn-outline-secondary btn-sm" title="Réinitialiser">
+      <a href="{{ url_for('transactions') }}" class="btn btn-outline-secondary btn-sm w-100" title="Réinitialiser les filtres">
         <i class="bi bi-x-lg"></i>
       </a>
     </div>
@@ -1030,6 +1027,39 @@
         });
         updateMergeSelectionUI();
       });
+    }
+
+    // Instant auto-submit on filter controls (selects, month, debounced text search)
+    const filterForm = document.getElementById("transactionsFilterForm");
+    const searchInput = document.getElementById("txSearchInput");
+    if (filterForm) {
+      filterForm.querySelectorAll("select, input[type='month'], input[type='date'], input[type='checkbox'], input[type='radio']").forEach((el) => {
+        el.addEventListener("change", () => filterForm.submit());
+      });
+      if (searchInput) {
+        if (sessionStorage.getItem("tx_q_focused") === "1") {
+          sessionStorage.removeItem("tx_q_focused");
+          searchInput.focus();
+          const len = searchInput.value.length;
+          searchInput.setSelectionRange(len, len);
+        }
+        let searchTimer = null;
+        searchInput.addEventListener("input", () => {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            sessionStorage.setItem("tx_q_focused", "1");
+            filterForm.submit();
+          }, 400);
+        });
+        searchInput.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            clearTimeout(searchTimer);
+            sessionStorage.setItem("tx_q_focused", "1");
+            filterForm.submit();
+          }
+        });
+      }
     }
   });
 </script>
