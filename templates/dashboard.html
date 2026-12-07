@@ -217,10 +217,16 @@
           <div class="fs-4 fw-bold tabular-nums lh-sm {% if acc.current_balance >= 0 %}text-success{% else %}text-danger{% endif %}">
             {{ acc.current_balance | eur }}
           </div>
+          {% if (acc.reconciled_balance - acc.current_balance)|abs >= 0.01 %}
           <small class="text-body-secondary tabular-nums d-block">
-            Pointé : {{ acc.reconciled_balance | eur }}
+            <span class="badge text-bg-success rounded-pill me-1">R</span>Solde rapproché : <strong>{{ acc.reconciled_balance | eur }}</strong>
             {% if acc.future_amount %} · <span class="text-info">À venir : {{ acc.future_amount | eur(true) }}</span>{% endif %}
           </small>
+          {% elif acc.future_amount %}
+          <small class="text-body-secondary tabular-nums d-block">
+            <span class="text-info">À venir : {{ acc.future_amount | eur(true) }}</span>
+          </small>
+          {% endif %}
         </div>
 
         <div class="col-sm-6 col-lg-3">

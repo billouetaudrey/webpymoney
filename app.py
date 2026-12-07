@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import difflib
 import json
 import os
 import sqlite3
@@ -2664,6 +2665,326 @@ def create_app(db_path: str | None = None) -> Flask:
 
         if request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return jsonify({"id": tx_id, "is_reconciled": bool(new_val)})
+        return _safe_redirect("transactions")
+
+    def _score_recurring_match(tx: sqlite3.Row, rule: sqlite3.Row) -> float:
+        """Compute relevance score [0..3+] between a transaction and an active recurring rule."""
+        tx_amt = float(tx["amount"])
+        rule_amt = float(rule["amount"])
+        if (tx_amt >= 0) != (rule_amt >= 0):
+            return -1.0
+
+        tx_payee = str(tx["payee"] or "").strip().lower()
+        rule_payee = str(rule["payee"] or "").strip().lower()
+        sim = difflib.SequenceMatcher(None, tx_payee, rule_payee).ratio() if (tx_payee and rule_payee) else 0.0
+        if tx_payee and rule_payee and (rule_payee in tx_payee or tx_payee in rule_payee):
+            sim = max(sim, 0.85)
+
+        abs_tx = abs(tx_amt)
+        abs_rule = abs(rule_amt)
+        amt_diff = abs(abs_tx - abs_rule)
+        if amt_diff < 0.01:
+            amt_score = 1.0
+        elif max(abs_tx, abs_rule) > 0:
+            rel_diff = amt_diff / max(abs_tx, abs_rule)
+            amt_score = max(0.0, 1.0 - rel_diff * 2.0)
+        else:
+            amt_score = 0.0
+
+        acc_bonus = 0.35 if int(tx["account_id"]) == int(rule["account_id"]) else 0.0
+        return round(sim * 1.4 + amt_score * 1.2 + acc_bonus, 4)
+
+    @app.route("/api/transactions/<int:tx_id>/reconcile-options", methods=["GET"])
+    def api_transaction_reconcile_options(tx_id: int):
+        """Return transaction details, ranked active recurring rules, and new schedule defaults."""
+        with db_session(app.config["DATABASE"]) as conn:
+            tx = conn.execute(
+                """
+                SELECT
+                    t.*,
+                    a.name AS account_name,
+                    COALESCE(c.name, 'Non catégorisé') AS category_name
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                LEFT JOIN categories c ON c.id = t.category_id
+                WHERE t.id = ?
+                """,
+                (tx_id,),
+            ).fetchone()
+            if not tx:
+                return jsonify({"error": "Opération introuvable"}), 404
+
+            rules = conn.execute(
+                """
+                SELECT
+                    r.*,
+                    a.name AS account_name,
+                    COALESCE(c.name, 'Non catégorisé') AS category_name
+                FROM recurring_transactions r
+                JOIN accounts a ON a.id = r.account_id
+                LEFT JOIN categories c ON c.id = r.category_id
+                WHERE r.is_active = 1 AND a.is_archived = 0
+                ORDER BY r.next_due_date ASC, r.id ASC
+                """
+            ).fetchall()
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for rule in rules:
+            score = _score_recurring_match(tx, rule)
+            scored.append(
+                (
+                    score,
+                    {
+                        "id": int(rule["id"]),
+                        "account_id": int(rule["account_id"]),
+                        "account_name": rule["account_name"],
+                        "category_id": rule["category_id"],
+                        "category_name": rule["category_name"],
+                        "payee": rule["payee"],
+                        "amount": round(float(rule["amount"]), 2),
+                        "frequency": rule["frequency"],
+                        "frequency_label": FREQUENCY_LABELS.get(rule["frequency"], rule["frequency"]),
+                        "next_due_date": rule["next_due_date"],
+                        "next_due_date_fr": format_date_fr(rule["next_due_date"]),
+                        "score": score,
+                    },
+                )
+            )
+        scored.sort(key=lambda item: (-item[0], item[1]["next_due_date"]))
+        options = [item[1] for item in scored]
+        recommended_id = options[0]["id"] if (options and options[0]["score"] >= 1.0) else None
+
+        tx_dt = parse_iso_date(tx["date"])
+        default_next = advance_due_date(tx_dt, "monthly", anchor_day=tx_dt.day).isoformat()
+        tx_amt = float(tx["amount"])
+
+        return jsonify(
+            {
+                "transaction": {
+                    "id": int(tx["id"]),
+                    "account_id": int(tx["account_id"]),
+                    "account_name": tx["account_name"],
+                    "category_id": tx["category_id"],
+                    "category_name": tx["category_name"],
+                    "date": tx["date"],
+                    "date_fr": format_date_fr(tx["date"]),
+                    "payee": tx["payee"],
+                    "memo": tx["memo"] or "",
+                    "amount": round(tx_amt, 2),
+                    "is_reconciled": bool(tx["is_reconciled"]),
+                },
+                "recurring_options": options,
+                "recommended_id": recommended_id,
+                "new_schedule": {
+                    "account_id": int(tx["account_id"]),
+                    "payee": tx["payee"],
+                    "amount": round(abs(tx_amt), 2),
+                    "tx_sign": "income" if tx_amt >= 0 else "expense",
+                    "category_id": tx["category_id"],
+                    "memo": tx["memo"] or "",
+                    "frequency": "monthly",
+                    "next_date": default_next,
+                },
+            }
+        )
+
+    @app.route("/transactions/<int:tx_id>/reconcile", methods=["POST"])
+    def reconcile_transaction(tx_id: int):
+        """Reconcile a transaction (R) via existing recurring rule, new rule, or simple mark."""
+        payload = request.get_json(silent=True) if request.is_json else request.form
+        if payload is None:
+            payload = {}
+        mode = str(payload.get("mode") or "simple").strip().lower()
+        if mode not in ("existing", "new", "simple"):
+            mode = "simple"
+        is_ajax = request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
+        with db_session(app.config["DATABASE"]) as conn:
+            tx = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            if not tx:
+                if is_ajax:
+                    return jsonify({"ok": False, "error": "Opération introuvable"}), 404
+                flash("Opération introuvable.", "danger")
+                return _safe_redirect("transactions")
+
+            linked_rec_id = tx["recurring_id"]
+            if mode == "existing":
+                rec_id = _safe_int(payload.get("recurring_id"))
+                rule = (
+                    conn.execute("SELECT * FROM recurring_transactions WHERE id = ?", (rec_id,)).fetchone()
+                    if rec_id
+                    else None
+                )
+                if not rule:
+                    if is_ajax:
+                        return jsonify({"ok": False, "error": "Mensualité sélectionnée introuvable."}), 400
+                    flash("Mensualité sélectionnée introuvable.", "danger")
+                    return _safe_redirect("transactions")
+
+                new_cat_id = tx["category_id"] if tx["category_id"] is not None else rule["category_id"]
+                set_rec_id = tx["recurring_id"]
+                if not set_rec_id:
+                    conflict = conn.execute(
+                        "SELECT id FROM transactions WHERE recurring_id = ? AND date = ? AND id != ?",
+                        (rec_id, tx["date"], tx_id),
+                    ).fetchone()
+                    if not conflict:
+                        set_rec_id = rec_id
+
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET is_reconciled = 1, category_id = ?, recurring_id = ?
+                    WHERE id = ?
+                    """,
+                    (new_cat_id, set_rec_id, tx_id),
+                )
+                linked_rec_id = set_rec_id
+
+                anchor = rule["day_of_month"] or parse_iso_date(rule["start_date"]).day
+                next_dt = advance_due_date(parse_iso_date(rule["next_due_date"]), rule["frequency"], anchor_day=anchor)
+                last_gen = rule["last_generated_date"]
+                if not last_gen or str(tx["date"]) > str(last_gen):
+                    last_gen = tx["date"]
+                conn.execute(
+                    "UPDATE recurring_transactions SET next_due_date = ?, last_generated_date = ? WHERE id = ?",
+                    (next_dt.isoformat(), last_gen, rec_id),
+                )
+                flash_msg = f"Opération rapprochée (R) avec la mensualité « {rule['payee']} »."
+
+            elif mode == "new":
+                acc_id = _safe_int(payload.get("account_id")) or int(tx["account_id"])
+                cat_id = _safe_int(payload.get("category_id"))
+                if "category_id" not in payload:
+                    cat_id = tx["category_id"]
+                payee = str(payload.get("payee") or tx["payee"] or "").strip()
+                memo = str(payload.get("memo") if "memo" in payload else (tx["memo"] or "")).strip()
+                tx_sign = str(payload.get("tx_sign") or ("income" if float(tx["amount"]) >= 0 else "expense"))
+                raw_amount = abs(_safe_float(payload.get("amount"), abs(float(tx["amount"]))))
+                frequency = str(payload.get("frequency") or "monthly").strip()
+                next_date_str = str(payload.get("next_date") or "").strip()
+
+                if not payee or raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+                    err = "Veuillez renseigner un tiers, un montant positif et une fréquence valide."
+                    if is_ajax:
+                        return jsonify({"ok": False, "error": err}), 400
+                    flash(err, "danger")
+                    return _safe_redirect("transactions")
+
+                tx_dt = parse_iso_date(tx["date"])
+                if next_date_str:
+                    try:
+                        next_dt = parse_iso_date(next_date_str)
+                    except ValueError:
+                        err = "Date de prochaine échéance invalide."
+                        if is_ajax:
+                            return jsonify({"ok": False, "error": err}), 400
+                        flash(err, "danger")
+                        return _safe_redirect("transactions")
+                else:
+                    next_dt = advance_due_date(tx_dt, frequency, anchor_day=tx_dt.day)
+
+                signed_amt = raw_amount if tx_sign == "income" else -raw_amount
+                next_iso = next_dt.isoformat()
+                cur = conn.execute(
+                    """
+                    INSERT INTO recurring_transactions (
+                        account_id, category_id, payee, memo, amount, frequency,
+                        day_of_month, start_date, next_due_date, last_generated_date, auto_create, is_active
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+                    """,
+                    (
+                        acc_id,
+                        cat_id,
+                        payee,
+                        memo,
+                        signed_amt,
+                        frequency,
+                        next_dt.day,
+                        next_iso,
+                        next_iso,
+                        tx["date"],
+                    ),
+                )
+                new_rec_id = int(cur.lastrowid)
+                new_cat_id = tx["category_id"] if tx["category_id"] is not None else cat_id
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET is_reconciled = 1, recurring_id = ?, category_id = ?
+                    WHERE id = ?
+                    """,
+                    (new_rec_id, new_cat_id, tx_id),
+                )
+                linked_rec_id = new_rec_id
+                flash_msg = f"Opération rapprochée (R) et mensualité « {payee} » créée."
+
+            else:
+                conn.execute("UPDATE transactions SET is_reconciled = 1 WHERE id = ?", (tx_id,))
+                flash_msg = "Opération marquée rapprochée (R)."
+
+            updated_row = conn.execute(
+                """
+                SELECT
+                    t.account_id,
+                    COALESCE(c.name, 'Non catégorisé') AS category_name,
+                    COALESCE(c.color, '#6c757d') AS category_color,
+                    COALESCE(c.icon, 'bi-tag') AS category_icon
+                FROM transactions t
+                LEFT JOIN categories c ON c.id = t.category_id
+                WHERE t.id = ?
+                """,
+                (tx_id,),
+            ).fetchone()
+            accs = {int(a["id"]): a for a in get_accounts_with_balances(conn, include_archived=False)}
+            acc_info = accs.get(int(updated_row["account_id"])) if updated_row else None
+
+        if is_ajax:
+            return jsonify(
+                {
+                    "ok": True,
+                    "id": tx_id,
+                    "is_reconciled": True,
+                    "mode": mode,
+                    "recurring_id": linked_rec_id,
+                    "category_name": updated_row["category_name"] if updated_row else "Non catégorisé",
+                    "category_color": updated_row["category_color"] if updated_row else "#6c757d",
+                    "category_icon": updated_row["category_icon"] if updated_row else "bi-tag",
+                    "account_reconciled_balance": acc_info["reconciled_balance"] if acc_info else None,
+                    "account_current_balance": acc_info["current_balance"] if acc_info else None,
+                    "message": flash_msg,
+                }
+            )
+        flash(flash_msg, "success")
+        return _safe_redirect("transactions")
+
+    @app.route("/transactions/<int:tx_id>/unreconcile", methods=["POST"])
+    def unreconcile_transaction(tx_id: int):
+        """Clear reconciled flag (is_reconciled = 0) on a transaction."""
+        is_ajax = request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+        with db_session(app.config["DATABASE"]) as conn:
+            row = conn.execute("SELECT account_id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            if not row:
+                if is_ajax:
+                    return jsonify({"ok": False, "error": "Opération introuvable"}), 404
+                flash("Opération introuvable.", "danger")
+                return _safe_redirect("transactions")
+            conn.execute("UPDATE transactions SET is_reconciled = 0 WHERE id = ?", (tx_id,))
+            accs = {int(a["id"]): a for a in get_accounts_with_balances(conn, include_archived=False)}
+            acc_info = accs.get(int(row["account_id"]))
+
+        if is_ajax:
+            return jsonify(
+                {
+                    "ok": True,
+                    "id": tx_id,
+                    "is_reconciled": False,
+                    "account_reconciled_balance": acc_info["reconciled_balance"] if acc_info else None,
+                    "account_current_balance": acc_info["current_balance"] if acc_info else None,
+                }
+            )
+        flash("Rapprochement (R) annulé.", "info")
         return _safe_redirect("transactions")
 
     @app.route("/transactions/merge", methods=["POST"])

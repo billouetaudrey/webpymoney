@@ -49,6 +49,13 @@
       <span class="{% if filtered_net >= 0 %}text-success{% else %}text-danger{% endif %}">
         Net : <strong>{{ filtered_net | eur(true) }}</strong>
       </span>
+      {% if filters.account_id %}
+        {% for acc in accounts if acc.id == filters.account_id and (acc.reconciled_balance - acc.current_balance)|abs >= 0.01 %}
+          <span id="filteredAccountReconciledWrap">
+            <span class="badge text-bg-success rounded-pill me-1">R</span>Solde rapproché : <strong id="filteredAccountReconciled">{{ acc.reconciled_balance | eur }}</strong>
+          </span>
+        {% endfor %}
+      {% endif %}
     </div>
   </div>
 
@@ -131,7 +138,7 @@
           <th style="width:36px;" title="Sélection multiple pour fusion">
             <i class="bi bi-check2-square"></i>
           </th>
-          <th style="width:42px;" title="Rapprochement bancaire">R</th>
+          <th style="width:92px;" title="Rapprochement bancaire">R</th>
           <th>Date</th>
           <th>Compte</th>
           <th>Tiers / Libellé</th>
@@ -143,7 +150,7 @@
       </thead>
       <tbody>
         {% for tx in transactions %}
-        <tr>
+        <tr data-tx-row-id="{{ tx.id }}">
           <td>
             <input class="form-check-input tx-select-cb" type="checkbox"
               value="{{ tx.id }}"
@@ -159,13 +166,18 @@
               data-fitid="{{ tx.fitid or '' }}"
               data-amount="{{ tx.amount | eur(true) }}">
           </td>
-          <td>
-            <button type="button"
-              class="btn btn-sm rounded-circle reconcile-btn {% if tx.is_reconciled %}btn-success{% else %}btn-outline-secondary{% endif %}"
-              data-tx-id="{{ tx.id }}"
-              title="{% if tx.is_reconciled %}Opération pointée (cliquer pour annuler){% else %}Marquer comme pointée{% endif %}">
-              <i class="bi {% if tx.is_reconciled %}bi-check-lg{% else %}bi-circle{% endif %}"></i>
-            </button>
+          <td class="tx-reconcile-cell" data-tx-id="{{ tx.id }}">
+            {% if tx.is_reconciled %}
+              <button type="button"
+                class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-bold reconcile-badge-btn"
+                data-tx-id="{{ tx.id }}"
+                title="Opération rapprochée (cliquer pour annuler)">R</button>
+            {% else %}
+              <button type="button"
+                class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn"
+                data-tx-id="{{ tx.id }}"
+                title="Rapprocher cette opération">Rapprocher</button>
+            {% endif %}
           </td>
           <td class="text-nowrap small tabular-nums">{{ tx.date | date_fr }}</td>
           <td class="small">{{ tx.account_name }}</td>
@@ -175,7 +187,7 @@
               <small class="text-body-secondary d-block">{{ tx.memo }}</small>
             {% endif %}
           </td>
-          <td>
+          <td class="tx-cat-cell">
             <span class="badge rounded-pill" style="background-color: {{ tx.category_color }}22; color: {{ tx.category_color }};">
               <i class="bi {{ tx.category_icon }} me-1"></i>{{ tx.category_name }}
             </span>
@@ -509,6 +521,120 @@
     </form>
   </div>
 </div>
+
+<!-- Modal: Reconcile Transaction (3 modes) -->
+<div class="modal fade" id="modalReconcileTx" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-check2-circle me-2 text-success"></i>Rapprocher l'opération</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-light border d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <div>
+            <div class="fw-semibold" id="recModalPayee">—</div>
+            <small class="text-body-secondary" id="recModalMeta">—</small>
+          </div>
+          <div class="fs-5 fw-bold tabular-nums" id="recModalAmount">—</div>
+        </div>
+
+        <div class="alert alert-danger d-none small py-2" id="recModalError"></div>
+
+        <!-- Option 1: Existing Recurring Rule -->
+        <div class="card p-3 mb-3 border-primary-subtle" id="recExistingCard">
+          <h6 class="fw-semibold mb-2">
+            <span class="badge text-bg-primary me-1">1</span>Rapprocher avec une mensualité existante
+          </h6>
+          <div id="recExistingEmpty" class="small text-body-secondary d-none">
+            Aucune mensualité active configurée pour le moment.
+          </div>
+          <div id="recExistingControls" class="row g-2 align-items-center">
+            <div class="col-md-8">
+              <select id="recExistingSelect" class="form-select form-select-sm"></select>
+              <small class="text-body-secondary d-block mt-1" id="recExistingHint"></small>
+            </div>
+            <div class="col-md-4 text-md-end">
+              <button type="button" id="recExistingSubmitBtn" class="btn btn-primary btn-sm w-100">
+                <i class="bi bi-link-45deg me-1"></i>Rapprocher &amp; avancer
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Option 2: Create New Recurring Rule -->
+        <div class="card p-3 mb-3">
+          <h6 class="fw-semibold mb-2">
+            <span class="badge text-bg-info me-1">2</span>Rapprocher et créer une nouvelle mensualité
+          </h6>
+          <form id="recNewForm" class="row g-2">
+            <div class="col-md-3">
+              <label class="form-label small mb-1">Type</label>
+              <select id="recNewSign" class="form-select form-select-sm">
+                <option value="expense">Dépense (-)</option>
+                <option value="income">Revenu (+)</option>
+              </select>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small mb-1">Montant (€)</label>
+              <input type="text" id="recNewAmount" class="form-control form-control-sm" required>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small mb-1">Tiers / Libellé</label>
+              <input type="text" id="recNewPayee" class="form-control form-control-sm" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small mb-1">Compte</label>
+              <select id="recNewAccount" class="form-select form-select-sm">
+                {% for acc in accounts %}
+                  <option value="{{ acc.id }}">{{ acc.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small mb-1">Catégorie</label>
+              <select id="recNewCategory" class="form-select form-select-sm">
+                <option value="">-- Non catégorisé --</option>
+                {% for cat in categories %}
+                  <option value="{{ cat.id }}">{{ cat.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small mb-1">Périodicité</label>
+              <select id="recNewFrequency" class="form-select form-select-sm">
+                {% for key, label in frequency_labels.items() %}
+                  <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small mb-1">Prochaine échéance</label>
+              <input type="date" id="recNewNextDate" class="form-control form-control-sm" required>
+            </div>
+            <div class="col-md-5">
+              <label class="form-label small mb-1">Mémo</label>
+              <input type="text" id="recNewMemo" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-3 d-flex align-items-end">
+              <button type="submit" id="recNewSubmitBtn" class="btn btn-outline-primary btn-sm w-100">
+                <i class="bi bi-plus-circle me-1"></i>Créer &amp; marquer R
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Option 3: Simple Reconcile -->
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top">
+          <span class="small text-body-secondary">Dépense ponctuelle sans échéancier ?</span>
+          <button type="button" id="recSimpleBtn" class="btn btn-outline-success btn-sm">
+            <i class="bi bi-check-lg me-1"></i>Marquer R sans créer de mensualité
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -630,31 +756,196 @@
       });
     });
 
-    document.querySelectorAll(".reconcile-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const txId = btn.dataset.txId;
+    const modalRecEl = document.getElementById("modalReconcileTx");
+    const recModalErr = document.getElementById("recModalError");
+    const recExistingSelect = document.getElementById("recExistingSelect");
+    const recExistingHint = document.getElementById("recExistingHint");
+    const recExistingControls = document.getElementById("recExistingControls");
+    const recExistingEmpty = document.getElementById("recExistingEmpty");
+    const recNewFreqEl = document.getElementById("recNewFrequency");
+    const recNewNextDateEl = document.getElementById("recNewNextDate");
+    let activeRecTxId = null;
+    let recNewDateEdited = false;
+
+    function formatEurClient(val) {
+      const n = Number(val || 0);
+      const formatted = Math.abs(n).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return `${n < 0 ? "-" : ""}${formatted} €`;
+    }
+
+    function setRowReconciledUI(txId, isReconciled, catInfo = null) {
+      const cell = document.querySelector(`.tx-reconcile-cell[data-tx-id="${txId}"]`);
+      if (cell) {
+        if (isReconciled) {
+          cell.innerHTML = `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-bold reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)">R</button>`;
+        } else {
+          cell.innerHTML = `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
+        }
+      }
+      if (catInfo && catInfo.category_name) {
+        const row = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
+        const catCell = row ? row.querySelector(".tx-cat-cell") : null;
+        if (catCell) {
+          const span = catCell.querySelector("span.badge");
+          if (span) {
+            span.style.backgroundColor = `${catInfo.category_color}22`;
+            span.style.color = catInfo.category_color;
+            span.innerHTML = `<i class="bi ${catInfo.category_icon} me-1"></i>${catInfo.category_name}`;
+          }
+        }
+      }
+      if (catInfo && catInfo.account_reconciled_balance !== undefined && catInfo.account_reconciled_balance !== null) {
+        const recBalEl = document.getElementById("filteredAccountReconciled");
+        if (recBalEl) recBalEl.textContent = formatEurClient(catInfo.account_reconciled_balance);
+      }
+    }
+
+    async function submitReconcile(mode, extraPayload = {}) {
+      if (!activeRecTxId) return;
+      if (recModalErr) recModalErr.classList.add("d-none");
+      try {
+        const resp = await fetch(`/transactions/${activeRecTxId}/reconcile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+          body: JSON.stringify({ mode, ...extraPayload })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          if (recModalErr) {
+            recModalErr.textContent = data.error || "Impossible de rapprocher cette opération.";
+            recModalErr.classList.remove("d-none");
+          }
+          return;
+        }
+        setRowReconciledUI(activeRecTxId, true, data);
+        if (modalRecEl) bootstrap.Modal.getOrCreateInstance(modalRecEl).hide();
+      } catch (err) {
+        if (recModalErr) {
+          recModalErr.textContent = String(err);
+          recModalErr.classList.remove("d-none");
+        }
+      }
+    }
+
+    if (recNewNextDateEl) {
+      recNewNextDateEl.addEventListener("input", () => {
+        recNewDateEdited = true;
+      });
+    }
+    if (recNewFreqEl && recNewNextDateEl) {
+      recNewFreqEl.addEventListener("change", () => {
+        if (!recNewDateEdited && recNewFreqEl.dataset.sourceDate) {
+          recNewNextDateEl.value = computeNextDueIso(recNewFreqEl.dataset.sourceDate, recNewFreqEl.value);
+        }
+      });
+    }
+
+    document.addEventListener("click", async (ev) => {
+      const badgeBtn = ev.target.closest(".reconcile-badge-btn");
+      if (badgeBtn) {
+        const txId = badgeBtn.dataset.txId;
+        if (!confirm("Annuler le rapprochement (R) de cette opération ?")) return;
         try {
-          const resp = await fetch(`/transactions/${txId}/toggle-reconcile`, {
+          const resp = await fetch(`/transactions/${txId}/unreconcile`, {
             method: "POST",
             headers: { "X-Requested-With": "XMLHttpRequest" }
           });
           if (!resp.ok) return;
           const data = await resp.json();
-          const icon = btn.querySelector("i");
-          if (data.is_reconciled) {
-            btn.classList.remove("btn-outline-secondary");
-            btn.classList.add("btn-success");
-            icon.className = "bi bi-check-lg";
-          } else {
-            btn.classList.remove("btn-success");
-            btn.classList.add("btn-outline-secondary");
-            icon.className = "bi bi-circle";
-          }
+          setRowReconciledUI(txId, false, data);
         } catch (err) {
           console.error(err);
         }
-      });
+        return;
+      }
+
+      const openBtn = ev.target.closest(".reconcile-open-btn");
+      if (openBtn && modalRecEl) {
+        const txId = openBtn.dataset.txId;
+        activeRecTxId = txId;
+        recNewDateEdited = false;
+        if (recModalErr) recModalErr.classList.add("d-none");
+        try {
+          const resp = await fetch(`/api/transactions/${txId}/reconcile-options`);
+          if (!resp.ok) return;
+          const data = await resp.json();
+          const tx = data.transaction;
+          const ns = data.new_schedule;
+
+          document.getElementById("recModalPayee").textContent = tx.payee;
+          document.getElementById("recModalMeta").textContent = `${tx.date_fr} · ${tx.account_name} · ${tx.category_name}`;
+          const amtEl = document.getElementById("recModalAmount");
+          amtEl.textContent = formatEurClient(tx.amount);
+          amtEl.className = `fs-5 fw-bold tabular-nums ${tx.amount >= 0 ? "text-success" : "text-danger"}`;
+
+          recExistingSelect.innerHTML = "";
+          if (data.recurring_options && data.recurring_options.length > 0) {
+            recExistingEmpty.classList.add("d-none");
+            recExistingControls.classList.remove("d-none");
+            data.recurring_options.forEach((opt) => {
+              const option = document.createElement("option");
+              option.value = opt.id;
+              const prefix = opt.id === data.recommended_id ? "★ " : "";
+              option.textContent = `${prefix}${opt.payee} · ${formatEurClient(opt.amount)} · Éch. ${opt.next_due_date_fr} (${opt.account_name})`;
+              recExistingSelect.appendChild(option);
+            });
+            if (data.recommended_id) {
+              recExistingSelect.value = String(data.recommended_id);
+              recExistingHint.textContent = "Suggestion automatique selon le libellé et le montant.";
+            } else {
+              recExistingHint.textContent = "Sélectionnez la mensualité correspondante (sa prochaine échéance sera avancée).";
+            }
+          } else {
+            recExistingEmpty.classList.remove("d-none");
+            recExistingControls.classList.add("d-none");
+          }
+
+          document.getElementById("recNewSign").value = ns.tx_sign;
+          document.getElementById("recNewAmount").value = Number(ns.amount).toFixed(2);
+          document.getElementById("recNewPayee").value = ns.payee || "";
+          document.getElementById("recNewAccount").value = String(ns.account_id);
+          document.getElementById("recNewCategory").value = ns.category_id ? String(ns.category_id) : "";
+          document.getElementById("recNewMemo").value = ns.memo || "";
+          recNewFreqEl.value = ns.frequency || "monthly";
+          recNewFreqEl.dataset.sourceDate = tx.date;
+          recNewNextDateEl.value = ns.next_date;
+
+          bootstrap.Modal.getOrCreateInstance(modalRecEl).show();
+        } catch (err) {
+          console.error(err);
+        }
+      }
     });
+
+    const recExistingSubmitBtn = document.getElementById("recExistingSubmitBtn");
+    if (recExistingSubmitBtn) {
+      recExistingSubmitBtn.addEventListener("click", () => {
+        if (!recExistingSelect.value) return;
+        submitReconcile("existing", { recurring_id: recExistingSelect.value });
+      });
+    }
+
+    const recNewForm = document.getElementById("recNewForm");
+    if (recNewForm) {
+      recNewForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        submitReconcile("new", {
+          tx_sign: document.getElementById("recNewSign").value,
+          amount: document.getElementById("recNewAmount").value,
+          payee: document.getElementById("recNewPayee").value,
+          account_id: document.getElementById("recNewAccount").value,
+          category_id: document.getElementById("recNewCategory").value,
+          frequency: recNewFreqEl.value,
+          next_date: recNewNextDateEl.value,
+          memo: document.getElementById("recNewMemo").value
+        });
+      });
+    }
+
+    const recSimpleBtn = document.getElementById("recSimpleBtn");
+    if (recSimpleBtn) {
+      recSimpleBtn.addEventListener("click", () => submitReconcile("simple"));
+    }
 
     const mergeActionBar = document.getElementById("mergeActionBar");
     const mergeStatusEl = document.getElementById("mergeSelectionStatus");
