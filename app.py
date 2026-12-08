@@ -1144,8 +1144,6 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=False)
             telegram_settings = get_telegram_settings(conn)
-            backups = list_backups(app.config["DATABASE"])
-            backup_settings = get_backup_settings(conn)
             categories = get_categories(conn)
         total_balance = round(sum(float(a["current_balance"]) for a in accounts), 2)
         checking_balance = round(
@@ -3342,6 +3340,10 @@ def create_app(db_path: str | None = None) -> Flask:
             binfo["min_days_left"] = min(days_vals) if days_vals else None
 
         selected_bank = (request.args.get("bank") or "").strip()
+
+        with db_session(app.config["DATABASE"]) as conn:
+            backups = list_backups(app.config["DATABASE"])
+            backup_settings = get_backup_settings(conn)
 
         return render_template(
             "bank_connect.html",
