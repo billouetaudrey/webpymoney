@@ -147,7 +147,7 @@
       </thead>
       <tbody>
         {% for tx in transactions %}
-        <tr data-tx-row-id="{{ tx.id }}">
+        <tr data-tx-row-id="{{ tx.id }}" class="{% if tx.is_unseen %}table-primary border-start border-4 border-primary fw-bold{% endif %}">
           <td>
             <input class="form-check-input tx-select-cb" type="checkbox"
               value="{{ tx.id }}"
@@ -179,7 +179,7 @@
           <td class="text-nowrap small tabular-nums">{{ tx.date | date_fr }}</td>
           <td class="small">{{ tx.account_name }}</td>
           <td>
-            <div class="fw-medium">{{ tx.payee }}</div>
+            <div class="{% if tx.is_unseen %}fw-bold text-primary-emphasis{% else %}fw-medium{% endif %}">{{ tx.payee }}{% if tx.is_unseen %}<span class="badge text-bg-primary ms-1">Nouveau</span>{% endif %}</div>
             {% if tx.memo %}
               <small class="text-body-secondary d-block">{{ tx.memo }}</small>
             {% endif %}

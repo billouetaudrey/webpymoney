@@ -392,7 +392,7 @@ def process_imported_bank_transaction(
                 """
                 UPDATE transactions
                 SET fitid = ?, date = ?, memo = ?, payee = ?, category_id = ?,
-                    recurring_id = ?, is_reconciled = 1, is_transfer = ?
+                    recurring_id = ?, is_reconciled = 1, is_transfer = ?, is_unseen = 1
                 WHERE id = ?
                 """,
                 (
@@ -436,9 +436,9 @@ def process_imported_bank_transaction(
                 """
                 INSERT OR IGNORE INTO transactions (
                     account_id, category_id, recurring_id, date, payee, memo,
-                    amount, fitid, source, is_reconciled, is_transfer
+                    amount, fitid, source, is_reconciled, is_transfer, is_unseen
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)
                 """,
                 (
                     account_id,
@@ -469,9 +469,9 @@ def process_imported_bank_transaction(
     cursor = conn.execute(
         """
         INSERT OR IGNORE INTO transactions (
-            account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled, is_transfer
+            account_id, category_id, date, payee, memo, amount, fitid, source, is_reconciled, is_transfer, is_unseen
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         """,
         (
             account_id,

@@ -2191,6 +2191,8 @@ def create_app(db_path: str | None = None) -> Flask:
                     COALESCE(c.color, '#6c757d') AS category_color,
                     COALESCE(c.icon, 'bi-tag') AS category_icon,
                     COALESCE(c.type, 'expense') AS category_type,
+                    r.payee AS recurring_payee,
+                    COALESCE(t.is_unseen, 0) AS is_unseen,
                     (
                         SELECT pt.account_id
                         FROM transactions pt
@@ -2212,6 +2214,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 FROM transactions t
                 JOIN accounts a ON a.id = t.account_id
                 LEFT JOIN categories c ON c.id = t.category_id
+                LEFT JOIN recurring_transactions r ON r.id = t.recurring_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY t.date DESC, t.id DESC
                 LIMIT 500
@@ -2219,6 +2222,13 @@ def create_app(db_path: str | None = None) -> Flask:
                 params,
             ).fetchall()
             tx_list = [dict(r) for r in rows]
+            unseen_ids = [int(row["id"]) for row in tx_list if row.get("is_unseen")]
+            if unseen_ids:
+                placeholders = ",".join("?" for _ in unseen_ids)
+                conn.execute(
+                    f"UPDATE transactions SET is_unseen = 0 WHERE id IN ({placeholders})",
+                    unseen_ids,
+                )
 
             accounts = get_accounts_with_balances(conn, include_archived=False)
             other_acc_tokens = [
@@ -3892,6 +3902,55 @@ def create_app(db_path: str | None = None) -> Flask:
                 ),
             )
         flash(f"Mensualité « {payee} » mise à jour.", "success")
+        return _safe_redirect("recurring")
+
+    @app.route("/recurring/<int:rec_id>/skip", methods=["POST"])
+    def skip_recurring(rec_id: int):
+        """Skip only the next scheduled occurrence of a recurring rule without creating a transaction."""
+        with db_session(app.config["DATABASE"]) as conn:
+            rule = conn.execute(
+                "SELECT * FROM recurring_transactions WHERE id = ?",
+                (rec_id,),
+            ).fetchone()
+            if not rule:
+                flash("Mensualité introuvable.", "danger")
+                return _safe_redirect("recurring")
+
+            old_due_str = str(rule["next_due_date"])
+            anchor = rule["day_of_month"] or parse_iso_date(rule["start_date"]).day
+            next_dt = advance_due_date(parse_iso_date(old_due_str), rule["frequency"], anchor_day=anchor)
+            end_dt = parse_iso_date(rule["end_date"]) if rule["end_date"] else None
+            still_active = 0 if (end_dt is not None and next_dt > end_dt) else int(rule["is_active"])
+
+            conn.execute(
+                "UPDATE recurring_transactions SET next_due_date = ?, is_active = ? WHERE id = ?",
+                (next_dt.isoformat(), still_active, rec_id),
+            )
+
+            if rule["transfer_group_id"]:
+                paired = conn.execute(
+                    """
+                    SELECT * FROM recurring_transactions
+                    WHERE transfer_group_id = ? AND id != ? AND next_due_date = ?
+                    """,
+                    (rule["transfer_group_id"], rec_id, old_due_str),
+                ).fetchall()
+                for p_rule in paired:
+                    p_anchor = p_rule["day_of_month"] or parse_iso_date(p_rule["start_date"]).day
+                    p_next = advance_due_date(parse_iso_date(old_due_str), p_rule["frequency"], anchor_day=p_anchor)
+                    p_end = parse_iso_date(p_rule["end_date"]) if p_rule["end_date"] else None
+                    p_active = 0 if (p_end is not None and p_next > p_end) else int(p_rule["is_active"])
+                    conn.execute(
+                        "UPDATE recurring_transactions SET next_due_date = ?, is_active = ? WHERE id = ?",
+                        (p_next.isoformat(), p_active, p_rule["id"]),
+                    )
+
+        old_fr = "/".join(reversed(old_due_str[:10].split("-")))
+        new_fr = "/".join(reversed(next_dt.isoformat().split("-")))
+        flash(
+            f"Échéance du {old_fr} ignorée pour « {rule['payee']} » (prochaine échéance : {new_fr}).",
+            "info",
+        )
         return _safe_redirect("recurring")
 
     @app.route("/recurring/<int:rec_id>/toggle", methods=["POST"])

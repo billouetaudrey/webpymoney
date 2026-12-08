@@ -142,6 +142,7 @@ def init_db(db_path: str | None = None) -> None:
                     CHECK (source IN ('manual', 'ofx', 'recurring', 'transfer', 'woob', 'csv')),
                 is_reconciled INTEGER NOT NULL DEFAULT 0,
                 is_transfer INTEGER NOT NULL DEFAULT 0,
+                is_unseen INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
                 FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
@@ -222,6 +223,8 @@ def init_db(db_path: str | None = None) -> None:
         }
         if "is_transfer" not in tx_cols:
             conn.execute("ALTER TABLE transactions ADD COLUMN is_transfer INTEGER NOT NULL DEFAULT 0")
+        if "is_unseen" not in tx_cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN is_unseen INTEGER NOT NULL DEFAULT 0")
 
         # Non-destructive column migration on existing recurring_transactions table
         rec_cols = {

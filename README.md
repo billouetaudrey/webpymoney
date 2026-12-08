@@ -72,3 +72,4 @@ Codes de retour de `sync_bank.py` :
 - `CA_WEBSITE`, `CA_LOGIN`, `CA_PASSWORD` (optionnels via `.env` pour préconfigurer `cragr`)
 - `WEBPYMONEY_SECRET_KEY` (clé secrète Flask)
 - **Distinction Compte courant / Épargne** : classement de chaque compte (courant ou épargne) avec totaux distincts discrets dans le menu latéral.
+- **Saut d'échéance & mise en avant des nouveaux imports** : bouton pour ignorer ponctuellement une mensualité sans la supprimer, et mise en couleur/gras des opérations nouvellement synchronisées lors de leur première consultation.

@@ -118,6 +118,11 @@
                 <i class="bi bi-play-fill"></i>
               </button>
             </form>
+            <form method="post" action="{{ url_for('skip_recurring', rec_id=rule.id) }}" class="d-inline" title="Ignorer uniquement la prochaine échéance (passer à la suivante)" onsubmit="return confirm('Ignorer l\'échéance du {{ rule.next_due_date | date_fr }} pour « {{ rule.payee }} » et passer à la suivante ?');">
+              <button type="submit" class="btn btn-sm btn-outline-warning" {% if not rule.is_active %}disabled{% endif %}>
+                <i class="bi bi-skip-forward-fill"></i>
+              </button>
+            </form>
             <form method="post" action="{{ url_for('toggle_recurring', rec_id=rule.id) }}" class="d-inline" title="{% if rule.is_active %}Mettre en pause{% else %}Réactiver{% endif %}">
               <button type="submit" class="btn btn-sm btn-outline-secondary">
                 <i class="bi {% if rule.is_active %}bi-pause-fill{% else %}bi-arrow-clockwise{% endif %}"></i>
@@ -343,11 +348,17 @@
           </div>
         </div>
       </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
-        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      <div class="modal-footer justify-content-between">
+        <button type="submit" form="skipEditRecForm" class="btn btn-outline-warning btn-sm" onclick="return confirm('Ignorer uniquement la prochaine échéance et passer à la suivante ?');">
+          <i class="bi bi-skip-forward-fill me-1"></i>Ignorer cette échéance
+        </button>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+          <button type="submit" class="btn btn-primary">Enregistrer</button>
+        </div>
       </div>
     </form>
+    <form id="skipEditRecForm" method="post" class="d-none"></form>
   </div>
 </div>
 
@@ -419,6 +430,8 @@
       btn.addEventListener("click", () => {
         const d = btn.dataset;
         document.getElementById("editRecForm").action = `/recurring/${d.id}/update`;
+        const skipFormEl = document.getElementById("skipEditRecForm");
+        if (skipFormEl) skipFormEl.action = `/recurring/${d.id}/skip`;
         document.getElementById("editRecSign").value = d.sign;
         document.getElementById("editRecAmount").value = d.amount;
         document.getElementById("editRecPayee").value = d.payee;
