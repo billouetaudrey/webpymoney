@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import calendar
+import difflib
 import sqlite3
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any
 
 from database import (
@@ -21,6 +24,9 @@ class BankTxOutcome:
 
     action: str  # 'imported' | 'reconciled' | 'skipped'
     advanced_recurring: bool = False
+    is_reconciled: bool = False
+    recurring_id: int | None = None
+    recurring_payee: str | None = None
 
 
 def _build_merged_memo(
@@ -73,27 +79,141 @@ def _advance_recurring_rule(
     )
 
 
+def rewind_recurring_rule_if_last(
+    conn: sqlite3.Connection,
+    recurring_id: int | None,
+    tx_date_str: str,
+) -> None:
+    """Rewind a recurring rule by one period if tx_date_str was its last reconciled occurrence."""
+    if not recurring_id:
+        return
+    rule = conn.execute(
+        """
+        SELECT id, frequency, day_of_month, start_date, next_due_date, last_generated_date
+        FROM recurring_transactions
+        WHERE id = ?
+        """,
+        (recurring_id,),
+    ).fetchone()
+    if not rule:
+        return
+    if str(rule["last_generated_date"] or "") != str(tx_date_str or "")[:10]:
+        return
+
+    due_dt = parse_iso_date(rule["next_due_date"])
+    freq = rule["frequency"]
+    anchor = rule["day_of_month"] or parse_iso_date(rule["start_date"]).day
+    if freq == "weekly":
+        prev_due = due_dt - timedelta(days=7)
+    elif freq == "biweekly":
+        prev_due = due_dt - timedelta(days=14)
+    else:
+        months_back = {"monthly": 1, "quarterly": 3, "yearly": 12, "biennial": 24}.get(freq, 1)
+        total_m = (due_dt.year * 12 + (due_dt.month - 1)) - months_back
+        y = total_m // 12
+        m = (total_m % 12) + 1
+        d = min(anchor, calendar.monthrange(y, m)[1])
+        prev_due = date(y, m, d)
+
+    prev_tx = conn.execute(
+        """
+        SELECT MAX(date) AS max_d
+        FROM transactions
+        WHERE recurring_id = ? AND date < ?
+        """,
+        (recurring_id, str(tx_date_str)[:10]),
+    ).fetchone()
+    prev_gen = prev_tx["max_d"] if (prev_tx and prev_tx["max_d"]) else None
+
+    conn.execute(
+        """
+        UPDATE recurring_transactions
+        SET next_due_date = ?, last_generated_date = ?, is_active = 1
+        WHERE id = ?
+        """,
+        (prev_due.isoformat(), prev_gen, recurring_id),
+    )
+
+
+def _payee_similarity(bank_payee: str, bank_memo: str, rule_payee: str) -> float:
+    """Compute normalized similarity [0..1] between bank labels and a recurring rule payee."""
+    rp = (rule_payee or "").strip().lower()
+    if not rp:
+        return 0.0
+    bp = (bank_payee or "").strip().lower()
+    bm = (bank_memo or "").strip().lower()
+    haystack = f"{bp} {bm}".strip()
+    if len(rp) >= 3 and rp in haystack:
+        return 0.92
+    sim_p = difflib.SequenceMatcher(None, bp, rp).ratio() if bp else 0.0
+    sim_m = difflib.SequenceMatcher(None, bm, rp).ratio() if bm else 0.0
+    return max(sim_p, sim_m)
+
+
 def _find_matching_recurring_rule(
     conn: sqlite3.Connection,
     account_id: int,
     tx_date_str: str,
     amount: float,
+    payee: str = "",
+    memo: str = "",
 ) -> sqlite3.Row | None:
-    """Find the closest active recurring rule matching exact amount within +/- 7 days."""
-    return conn.execute(
+    """Find the best coherent active recurring rule (exact amount +/-10d, or strong payee + close amount +/-8d)."""
+    exact_rows = conn.execute(
         """
         SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
-               start_date, end_date, next_due_date
+               start_date, end_date, next_due_date,
+               ABS(julianday(next_due_date) - julianday(?)) AS day_gap
         FROM recurring_transactions
         WHERE account_id = ?
           AND is_active = 1
           AND ABS(amount - ?) < 0.005
-          AND ABS(julianday(next_due_date) - julianday(?)) <= 7
-        ORDER BY ABS(julianday(next_due_date) - julianday(?)) ASC, id ASC
-        LIMIT 1
+          AND ABS(julianday(next_due_date) - julianday(?)) <= 10
+        ORDER BY day_gap ASC, id ASC
         """,
-        (account_id, amount, tx_date_str, tx_date_str),
-    ).fetchone()
+        (tx_date_str, account_id, amount, tx_date_str),
+    ).fetchall()
+
+    if exact_rows:
+        best_row = max(
+            exact_rows,
+            key=lambda r: (
+                _payee_similarity(payee, memo, r["payee"]) * 2.0 - float(r["day_gap"]) * 0.1,
+                -int(r["id"]),
+            ),
+        )
+        return best_row
+
+    # Fallback: coherent payee match with close amount (e.g. variable utility/telecom direct debit)
+    sign_clause = "amount >= 0" if amount >= 0 else "amount < 0"
+    approx_rows = conn.execute(
+        f"""
+        SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
+               start_date, end_date, next_due_date,
+               ABS(julianday(next_due_date) - julianday(?)) AS day_gap
+        FROM recurring_transactions
+        WHERE account_id = ?
+          AND is_active = 1
+          AND {sign_clause}
+          AND ABS(julianday(next_due_date) - julianday(?)) <= 8
+        ORDER BY day_gap ASC, id ASC
+        """,
+        (tx_date_str, account_id, tx_date_str),
+    ).fetchall()
+
+    coherent: list[tuple[float, sqlite3.Row]] = []
+    for r in approx_rows:
+        r_amt = float(r["amount"])
+        tolerance = max(5.0, abs(r_amt) * 0.15)
+        if abs(r_amt - amount) > tolerance:
+            continue
+        sim = _payee_similarity(payee, memo, r["payee"])
+        if sim >= 0.72:
+            coherent.append((sim - float(r["day_gap"]) * 0.05, r))
+
+    if len(coherent) == 1:
+        return coherent[0][1]
+    return None
 
 
 def _is_bank_tx_transfer(
@@ -155,13 +275,13 @@ def process_imported_bank_transaction(
         if smart_reconcile:
             pending_cands = conn.execute(
                 """
-                SELECT id, payee, memo, category_id
+                SELECT id, payee, memo, category_id, recurring_id
                 FROM transactions
                 WHERE account_id = ?
                   AND is_reconciled = 0
                   AND (fitid IS NULL OR fitid = '')
                   AND ABS(amount - ?) < 0.005
-                  AND ABS(julianday(date) - julianday(?)) <= 7
+                  AND ABS(julianday(date) - julianday(?)) <= 10
                 """,
                 (account_id, amount, tx_date_str),
             ).fetchall()
@@ -212,7 +332,7 @@ def process_imported_bank_transaction(
               AND is_reconciled = 0
               AND (fitid IS NULL OR fitid = '' OR fitid LIKE 'pending_%')
               AND ABS(amount - ?) < 0.005
-              AND ABS(julianday(date) - julianday(?)) <= 7
+              AND ABS(julianday(date) - julianday(?)) <= 10
             """,
             (account_id, amount, tx_date_str),
         ).fetchall()
@@ -226,13 +346,24 @@ def process_imported_bank_transaction(
             final_cat = cand["category_id"]
             cand_rec_id = cand["recurring_id"]
             advanced_recurring = False
+            matched_rule_payee: str | None = None
 
-            # If a Woob 'pending_' row is settling and matches an active recurring rule not yet materialized,
-            # adopt its clean payee/category and advance the rule so it won't create a duplicate later.
-            if is_woob_pending and cand_rec_id is None:
-                rule = _find_matching_recurring_rule(conn, account_id, tx_date_str, amount)
+            if cand_rec_id is not None:
+                rec_row = conn.execute(
+                    "SELECT payee FROM recurring_transactions WHERE id = ?",
+                    (cand_rec_id,),
+                ).fetchone()
+                if rec_row:
+                    matched_rule_payee = str(rec_row["payee"] or "").strip() or final_payee
+
+            # If a pending row has no recurring_id yet, check coherent active recurring rule
+            if cand_rec_id is None:
+                rule = _find_matching_recurring_rule(
+                    conn, account_id, tx_date_str, amount, payee=clean_payee, memo=clean_memo
+                )
                 if rule is not None:
                     final_payee = (rule["payee"] or "").strip() or final_payee
+                    matched_rule_payee = (rule["payee"] or "").strip() or final_payee
                     if final_cat is None:
                         final_cat = rule["category_id"]
                     conflict = conn.execute(
@@ -275,10 +406,18 @@ def process_imported_bank_transaction(
                     cand["id"],
                 ),
             )
-            return BankTxOutcome("reconciled", advanced_recurring=advanced_recurring)
+            return BankTxOutcome(
+                "reconciled",
+                advanced_recurring=advanced_recurring,
+                is_reconciled=True,
+                recurring_id=int(cand_rec_id) if cand_rec_id is not None else None,
+                recurring_payee=matched_rule_payee or (final_payee if not is_woob_pending else None),
+            )
 
-        # 2) No pending transaction matched: check active recurring schedule within +/- 7 days
-        rule = _find_matching_recurring_rule(conn, account_id, tx_date_str, amount)
+        # 2) No pending transaction matched: check coherent active recurring schedule
+        rule = _find_matching_recurring_rule(
+            conn, account_id, tx_date_str, amount, payee=clean_payee, memo=clean_memo
+        )
         if rule is not None:
             final_payee = (rule["payee"] or "").strip() or clean_payee
             auto_cat = match_category_by_text(conn, final_payee, clean_memo or clean_payee, amount)
@@ -316,7 +455,13 @@ def process_imported_bank_transaction(
             )
             if cursor.rowcount > 0:
                 _advance_recurring_rule(conn, rule, tx_date_str)
-                return BankTxOutcome("imported", advanced_recurring=True)
+                return BankTxOutcome(
+                    "imported",
+                    advanced_recurring=True,
+                    is_reconciled=True,
+                    recurring_id=int(rule["id"]),
+                    recurring_payee=final_payee,
+                )
             return BankTxOutcome("skipped")
 
     category_id = match_category_by_text(conn, clean_payee, clean_memo, amount)
@@ -341,7 +486,10 @@ def process_imported_bank_transaction(
             tx_is_transfer,
         ),
     )
-    return BankTxOutcome("imported" if cursor.rowcount > 0 else "skipped")
+    return BankTxOutcome(
+        "imported" if cursor.rowcount > 0 else "skipped",
+        is_reconciled=bool(default_reconciled),
+    )
 
 
 def _tx_priority_key(tx: sqlite3.Row) -> tuple[int, int, str, int]:

@@ -870,12 +870,26 @@ def _sync_single_backend(
                         "account_id": local_id,
                         "account_name": str(local_acc["name"] or ""),
                         "date": tx_date_str,
-                        "payee": payee,
+                        "payee": outcome.recurring_payee or payee,
                         "amount": amount,
+                        "is_reconciled": bool(outcome.is_reconciled),
+                        "reconciled_payee": outcome.recurring_payee,
                     }
                 )
             elif outcome.action == "reconciled":
                 reconciled += 1
+                if outcome.recurring_payee:
+                    added_transactions.append(
+                        {
+                            "account_id": local_id,
+                            "account_name": str(local_acc["name"] or ""),
+                            "date": tx_date_str,
+                            "payee": outcome.recurring_payee or payee,
+                            "amount": amount,
+                            "is_reconciled": True,
+                            "reconciled_payee": outcome.recurring_payee,
+                        }
+                    )
             else:
                 skipped += 1
             if outcome.advanced_recurring:

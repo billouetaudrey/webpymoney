@@ -269,7 +269,14 @@ def build_sync_notification_text(
                 amt_str = html.escape(_fmt_eur_tg(float(t["amount"]), signed=True))
                 acc_name = html.escape(str(t.get("account_name") or ""))
                 suffix = f" ({acc_name})" if acc_name else ""
-                detail_lines.append(f"• {d_fr} | {payee} : <code>{amt_str}</code>{suffix}")
+                rec_payee = str(t.get("reconciled_payee") or "").strip()
+                if rec_payee:
+                    rec_badge = f" — ✅ <i>Rapprochée (R) : {html.escape(rec_payee[:36])}</i>"
+                elif t.get("is_reconciled"):
+                    rec_badge = " — ✅ <i>Rapprochée (R)</i>"
+                else:
+                    rec_badge = ""
+                detail_lines.append(f"• {d_fr} | {payee} : <code>{amt_str}</code>{suffix}{rec_badge}")
             if len(added_txs) > max_items:
                 detail_lines.append(f"<i>+ {len(added_txs) - max_items} autre(s) opération(s)</i>")
 
