@@ -166,6 +166,17 @@ def init_db(db_path: str | None = None) -> None:
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS category_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pattern TEXT NOT NULL,
+                tx_sign TEXT NOT NULL CHECK(tx_sign IN ('expense', 'income')),
+                category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                last_used_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(pattern, tx_sign)
+            );
+            CREATE INDEX IF NOT EXISTS idx_category_rules_sign ON category_rules(tx_sign);
+
             CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_account_fitid
                 ON transactions(account_id, fitid)
                 WHERE fitid IS NOT NULL AND fitid != '';
@@ -504,7 +515,13 @@ def match_category_by_text(
     memo: str,
     amount: float,
 ) -> int | None:
-    """Find best matching category ID based on keyword rules and transaction sign."""
+    """Find best matching category ID based on learned merchant rules first, then keyword rules."""
+    from services.category_learner import match_learned_category
+
+    learned_id = match_learned_category(conn, payee, memo, amount)
+    if learned_id:
+        return learned_id
+
     text = f"{payee} {memo}".lower()
     norm_text = _normalize_search_text(f"{payee} {memo}")
     # Prevent bank name "Caisse d'Epargne" in non-savings bills from matching keyword "epargne"

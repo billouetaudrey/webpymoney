@@ -56,6 +56,21 @@ from services.scheduler import (
     process_due_recurring,
 )
 from services import enablebanking_sync, woob_sync
+from services.backup_manager import (
+    create_backup,
+    ensure_daily_backup,
+    get_backup_dir,
+    get_backup_settings,
+    list_backups,
+    restore_backup_file,
+    save_backup_settings,
+)
+from services.category_learner import (
+    learn_category_from_transaction,
+    learn_from_existing_transactions,
+    list_learned_rules,
+    reapply_rules_to_uncategorized,
+)
 from services.telegram_notifier import (
     build_sync_notification_text,
     get_telegram_settings,
@@ -1116,6 +1131,10 @@ def create_app(db_path: str | None = None) -> Flask:
         """Automatically materialize due recurring transactions on page visits."""
         if request.endpoint in ("static", "manifest_webmanifest", "service_worker"):
             return
+        try:
+            ensure_daily_backup(app.config["DATABASE"])
+        except Exception:
+            pass
         with db_session(app.config["DATABASE"]) as conn:
             process_due_recurring(conn, as_of=date.today(), only_auto=True)
 
@@ -1125,6 +1144,8 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             accounts = get_accounts_with_balances(conn, include_archived=False)
             telegram_settings = get_telegram_settings(conn)
+            backups = list_backups(app.config["DATABASE"])
+            backup_settings = get_backup_settings(conn)
             categories = get_categories(conn)
         total_balance = round(sum(float(a["current_balance"]) for a in accounts), 2)
         checking_balance = round(
@@ -2324,6 +2345,10 @@ def create_app(db_path: str | None = None) -> Flask:
                 """,
                 (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer),
             )
+            if not tx_is_transfer and category_id:
+                learn_category_from_transaction(
+                    conn, payee=payee, memo=memo, amount=signed_amount, category_id=category_id
+                )
             detect_cross_account_transfers(conn)
         flash(f"Opération « {payee} » enregistrée.", "success")
         return _safe_redirect("transactions")
@@ -2704,6 +2729,10 @@ def create_app(db_path: str | None = None) -> Flask:
                 """,
                 (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer, tx_id),
             )
+            if not tx_is_transfer and category_id:
+                learn_category_from_transaction(
+                    conn, payee=payee, memo=memo, amount=signed_amount, category_id=category_id
+                )
             detect_cross_account_transfers(conn)
         flash("Opération mise à jour.", "success")
         return _safe_redirect("transactions")
@@ -2906,6 +2935,14 @@ def create_app(db_path: str | None = None) -> Flask:
                     "UPDATE recurring_transactions SET next_due_date = ?, last_generated_date = ? WHERE id = ?",
                     (next_dt.isoformat(), last_gen, rec_id),
                 )
+                if new_cat_id and not tx["is_transfer"]:
+                    learn_category_from_transaction(
+                        conn,
+                        payee=tx["payee"],
+                        memo=tx["memo"] or "",
+                        amount=float(tx["amount"]),
+                        category_id=int(new_cat_id),
+                    )
                 flash_msg = f"Opération rapprochée (R) avec la mensualité « {rule['payee']} »."
 
             elif mode == "new":
@@ -3308,6 +3345,8 @@ def create_app(db_path: str | None = None) -> Flask:
 
         return render_template(
             "bank_connect.html",
+            backups=backups,
+            backup_settings=backup_settings,
             ca_websites=woob_sync.CA_REGIONAL_WEBSITES,
             bank_catalog=woob_sync.FRENCH_BANK_CATALOG,
             configured_backends=configured_backends,
@@ -4138,6 +4177,7 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             cats = get_categories(conn)
             df_month = _load_transactions_df(conn, start_date=month_start, end_date=month_end)
+            learned_rules = list_learned_rules(conn)
 
         spent_by_cat: dict[int, float] = {}
         income_by_cat: dict[int, float] = {}
@@ -4181,6 +4221,7 @@ def create_app(db_path: str | None = None) -> Flask:
 
         return render_template(
             "categories.html",
+            learned_rules=learned_rules,
             categories=enriched_cats,
             selected_month_str=month_str,
             month_label=month_label,
@@ -4256,6 +4297,82 @@ def create_app(db_path: str | None = None) -> Flask:
                 conn.execute("DELETE FROM categories WHERE id = ?", (cat_id,))
                 flash(f"Catégorie « {row['name']} » supprimée.", "info")
         return _safe_redirect("categories")
+
+    @app.route("/backups/settings", methods=["POST"])
+    def update_backup_settings():
+        auto_enabled = request.form.get("backup_auto_enabled") == "1"
+        retention = _safe_int(request.form.get("backup_retention_count"), 15)
+        with db_session(app.config["DATABASE"]) as conn:
+            save_backup_settings(conn, auto_enabled=auto_enabled, retention_count=retention)
+        flash("Paramètres de sauvegarde automatique enregistrés.", "success")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/backups/create", methods=["POST"])
+    def create_manual_backup():
+        with db_session(app.config["DATABASE"]) as conn:
+            settings = get_backup_settings(conn)
+        info = create_backup(
+            app.config["DATABASE"],
+            tag="manuel",
+            retention_count=settings["retention_count"],
+        )
+        flash(f"Sauvegarde créée : {info['filename']} ({info['size_kb']} Ko).", "success")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/backups/<path:filename>/download")
+    def download_backup(filename: str):
+        safe_name = os.path.basename(filename)
+        backup_dir = get_backup_dir(app.config["DATABASE"])
+        full_path = os.path.join(backup_dir, safe_name)
+        if not os.path.isfile(full_path):
+            flash("Fichier de sauvegarde introuvable.", "danger")
+            return redirect(url_for("bank_connect"))
+        return send_from_directory(backup_dir, safe_name, as_attachment=True)
+
+    @app.route("/backups/restore", methods=["POST"])
+    def restore_backup():
+        existing_name = os.path.basename(str(request.form.get("existing_backup") or "").strip())
+        uploaded = request.files.get("backup_file")
+        backup_dir = get_backup_dir(app.config["DATABASE"])
+
+        if uploaded and uploaded.filename:
+            tmp_upload = os.path.join(backup_dir, f"_upload_{os.path.basename(uploaded.filename)}")
+            uploaded.save(tmp_upload)
+            try:
+                ok, msg = restore_backup_file(app.config["DATABASE"], tmp_upload)
+            finally:
+                if os.path.exists(tmp_upload):
+                    os.remove(tmp_upload)
+        elif existing_name:
+            target = os.path.join(backup_dir, existing_name)
+            if not os.path.isfile(target):
+                flash("Archive sélectionnée introuvable.", "danger")
+                return redirect(url_for("bank_connect"))
+            ok, msg = restore_backup_file(app.config["DATABASE"], target)
+        else:
+            flash("Veuillez choisir une sauvegarde existante ou importer un fichier .db / .db.gz.", "warning")
+            return redirect(url_for("bank_connect"))
+
+        flash(msg, "success" if ok else "danger")
+        return redirect(url_for("bank_connect"))
+
+    @app.route("/categories/rules/bootstrap", methods=["POST"])
+    def bootstrap_category_rules():
+        with db_session(app.config["DATABASE"]) as conn:
+            learned = learn_from_existing_transactions(conn)
+            reclassified = reapply_rules_to_uncategorized(conn)
+        flash(
+            f"Apprentissage terminé : {learned} opération(s) analysée(s), {reclassified} opération(s) « Divers » reclassée(s).",
+            "success",
+        )
+        return redirect(url_for("categories"))
+
+    @app.route("/categories/rules/<int:rule_id>/delete", methods=["POST"])
+    def delete_category_rule(rule_id: int):
+        with db_session(app.config["DATABASE"]) as conn:
+            conn.execute("DELETE FROM category_rules WHERE id = ?", (rule_id,))
+        flash("Règle de catégorisation supprimée.", "info")
+        return redirect(url_for("categories"))
 
     return app
 

@@ -9,6 +9,7 @@ from typing import Any
 
 from database import DEFAULT_DB_PATH, db_session, init_db
 from services import enablebanking_sync
+from services.backup_manager import ensure_daily_backup
 from services.telegram_notifier import notify_sync_result
 from services.woob_sync import sync_all_accounts
 
@@ -48,6 +49,12 @@ def _send_telegram_sync_report(result: Any, eb_res: Any) -> None:
 
 def main() -> int:
     init_db(DEFAULT_DB_PATH)
+    try:
+        created_bkp = ensure_daily_backup(DEFAULT_DB_PATH)
+        if created_bkp:
+            _log(f"Sauvegarde quotidienne créée : {created_bkp['filename']} ({created_bkp['size_kb']} Ko)")
+    except Exception as bkp_exc:
+        _log(f"Avertissement sauvegarde ignoré : {bkp_exc}")
     _log("Démarrage de la synchronisation bancaire Woob...")
 
     result = sync_all_accounts(DEFAULT_DB_PATH)
