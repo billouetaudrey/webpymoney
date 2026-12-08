@@ -11,6 +11,7 @@ services:
       - FLASK_DEBUG=0
       - PYMONEY_DB_PATH=/app/data/pymoney.db
       - WOOB_WORKDIR=/app/woob_data
+      - TZ=Europe/Paris
     volumes:
       - ./data:/app/data
       - ./woob_data:/app/woob_data
