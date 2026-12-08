@@ -236,6 +236,20 @@ def init_db(db_path: str | None = None) -> None:
 
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS action_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action_type TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                is_undone INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+            )
+            """
+        )
+
+        conn.execute(
+            """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_woob_id
                 ON accounts(woob_account_id)
                 WHERE woob_account_id IS NOT NULL AND woob_account_id != '';
