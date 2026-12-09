@@ -100,13 +100,24 @@
     <div class="card p-3 h-100">
       <div class="d-flex justify-content-between align-items-start">
         <div>
-          <div class="small text-body-secondary">Solde actuel</div>
-          <div class="fs-4 fw-bold tabular-nums mt-1 {% if selected_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
-            {{ selected_balance | eur }}
-          </div>
-          <div class="small text-body-secondary mt-1">
-            {% if selected_account_id %}Compte filtré{% else %}{{ active_accounts|length }} compte(s) actif(s){% endif %}
-          </div>
+          {% if selected_account_id %}
+            <div class="small text-body-secondary">Solde actuel</div>
+            <div class="fs-4 fw-bold tabular-nums mt-1 {% if selected_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+              {{ selected_balance | eur }}
+            </div>
+            <div class="small text-body-secondary mt-1">Compte filtré</div>
+          {% else %}
+            <div class="small text-body-secondary">Solde actuel · Compte bancaire</div>
+            <div class="fs-4 fw-bold tabular-nums mt-1 {% if checking_balance >= 0 %}text-body{% else %}text-danger{% endif %}">
+              {{ checking_balance | eur }}
+            </div>
+            <div class="small text-body-secondary mt-1">
+              Épargne : <span class="fw-semibold text-info tabular-nums">{{ savings_balance | eur }}</span>
+            </div>
+            <div class="small text-body-secondary">
+              Global : <span class="fw-semibold text-body tabular-nums">{{ total_balance | eur }}</span>
+            </div>
+          {% endif %}
         </div>
         <span class="kpi-icon bg-primary-subtle text-primary"><i class="bi bi-wallet2"></i></span>
       </div>
