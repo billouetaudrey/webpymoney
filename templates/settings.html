@@ -1,0 +1,287 @@
+{% extends "base.html" %}
+{% block title %}Paramètres{% endblock %}
+{% block page_heading %}Paramètres &amp; Maintenance{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <!-- Colonne gauche : Notifications Telegram + Maintenance Woob -->
+  <div class="col-lg-6">
+    <!-- Notifications Telegram -->
+    <div class="card p-3 mb-4">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-telegram me-2 text-primary"></i>Notifications Telegram</h2>
+        {% if telegram_settings.tg_enabled == '1' %}
+          <span class="badge text-bg-success">Activées</span>
+        {% else %}
+          <span class="badge text-bg-secondary">Désactivées</span>
+        {% endif %}
+      </div>
+
+      <form method="post" action="{{ url_for('save_telegram_settings_route') }}" class="row g-3">
+        <div class="col-12">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" name="tg_enabled" id="tgEnabledSwitch"
+              {% if telegram_settings.tg_enabled == '1' %}checked{% endif %}>
+            <label class="form-check-label fw-medium" for="tgEnabledSwitch">
+              Activer les notifications Telegram après chaque synchronisation
+            </label>
+          </div>
+        </div>
+
+        <div class="col-md-6">
+          <label class="form-label small fw-medium">
+            Bot Token
+            {% if telegram_settings.tg_has_stored_token %}
+              <span class="badge text-bg-success-subtle text-success ms-1">Enregistré</span>
+            {% elif telegram_settings.tg_has_env_token %}
+              <span class="badge text-bg-info-subtle text-info ms-1">Depuis .env</span>
+            {% endif %}
+          </label>
+          <div class="input-group input-group-sm">
+            <input type="password" name="tg_bot_token" id="tgBotTokenInput" class="form-control"
+              autocomplete="off"
+              placeholder="{% if telegram_settings.tg_has_stored_token %}Laisser vide pour conserver le token actuel{% else %}Ex. 123456789:AAH...{% endif %}">
+            <button type="button" class="btn btn-outline-secondary" id="toggleTgTokenBtn" title="Afficher / masquer le token">
+              <i class="bi bi-eye" id="toggleTgTokenIcon"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="col-md-6">
+          <label class="form-label small fw-medium">Chat ID</label>
+          <input type="text" name="tg_chat_id" id="tgChatIdInput" class="form-control form-control-sm"
+            value="{{ telegram_settings.tg_chat_id }}" placeholder="Ex. 123456789 ou -100...">
+        </div>
+
+        <div class="col-12">
+          <div class="small fw-medium mb-1">Contenu du message</div>
+          <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" name="tg_show_balances" id="tgShowBalances"
+              {% if telegram_settings.tg_show_balances == '1' %}checked{% endif %}>
+            <label class="form-check-label small" for="tgShowBalances">
+              Afficher le dernier solde de chaque compte
+            </label>
+          </div>
+          <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" name="tg_show_sync_time" id="tgShowSyncTime"
+              {% if telegram_settings.tg_show_sync_time == '1' %}checked{% endif %}>
+            <label class="form-check-label small" for="tgShowSyncTime">
+              Afficher la date et l'heure de la dernière synchro
+            </label>
+          </div>
+          <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" name="tg_show_added_details" id="tgShowAddedDetails"
+              {% if telegram_settings.tg_show_added_details == '1' %}checked{% endif %}>
+            <label class="form-check-label small" for="tgShowAddedDetails">
+              Afficher le nombre d'opérations ajoutées, leur somme et le détail
+            </label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="tg_notify_only_if_new" id="tgOnlyIfNew"
+              {% if telegram_settings.tg_notify_only_if_new == '1' %}checked{% endif %}>
+            <label class="form-check-label small" for="tgOnlyIfNew">
+              Notifier uniquement s'il y a de nouvelles opérations (ou une alerte DSP2)
+            </label>
+          </div>
+        </div>
+
+        {% if accounts %}
+        <div class="col-12">
+          <div class="small fw-medium mb-1">Comptes à inclure dans le rapport <span class="text-body-secondary fw-normal">(aucun coché = tous les comptes actifs)</span></div>
+          <div class="d-flex flex-wrap gap-3">
+            {% for acc in accounts %}
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" name="tg_account_ids" value="{{ acc.id }}" id="tgAcc{{ acc.id }}"
+                {% if acc.id in telegram_settings.tg_account_ids %}checked{% endif %}>
+              <label class="form-check-label small" for="tgAcc{{ acc.id }}">{{ acc.name }}</label>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+        <div class="col-12 d-flex flex-wrap gap-2 pt-1">
+          <button type="submit" class="btn btn-primary btn-sm">
+            <i class="bi bi-save me-1"></i>Enregistrer les paramètres
+          </button>
+          <button type="submit" formaction="{{ url_for('test_telegram_settings_route') }}" class="btn btn-outline-info btn-sm">
+            <i class="bi bi-send me-1"></i>Envoyer une notification test
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Maintenance Woob -->
+    <div class="card p-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-wrench-adjustable me-2 text-warning"></i>Maintenance Woob</h2>
+        <span class="badge text-bg-info tabular-nums" id="woobVersionBadge">Woob v{{ woob_version }}</span>
+      </div>
+      <p class="small text-body-secondary mb-3">
+        Met à jour le paquet Python <code>woob</code> (si autorisé) et actualise les parseurs bancaires dans <code>./woob_data</code>.
+        CLI planifiable : <code>python update_woob.py</code>
+      </p>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <button type="button" id="btnUpdateWoob" class="btn btn-sm btn-warning">
+          <span id="woobUpdateSpinner" class="spinner-border spinner-border-sm me-1 d-none" role="status"></span>
+          <i class="bi bi-cloud-download me-1" id="woobUpdateIcon"></i>Mettre à jour Woob
+        </button>
+        <span id="woobUpdateStatus" class="small text-body-secondary"></span>
+      </div>
+      <pre id="woobUpdateLog" class="bg-dark text-light p-3 rounded-3 small mt-3 mb-0 d-none" style="max-height: 260px; overflow-y: auto; white-space: pre-wrap;"></pre>
+    </div>
+  </div>
+
+  <!-- Colonne droite : Sauvegardes SQLite & Restauration -->
+  <div class="col-lg-6">
+    <div class="card p-3">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-database-check text-primary me-2"></i>Sauvegardes de la base de données</h2>
+        <form method="post" action="{{ url_for('create_manual_backup') }}" class="m-0">
+          <button type="submit" class="btn btn-primary btn-sm">
+            <i class="bi bi-cloud-arrow-down me-1"></i>Sauvegarder maintenant
+          </button>
+        </form>
+      </div>
+
+      <form method="post" action="{{ url_for('update_backup_settings') }}" class="row g-3 align-items-end mb-4">
+        <div class="col-12">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" id="backup_auto_enabled" name="backup_auto_enabled" value="1"
+                   {% if backup_settings.auto_enabled %}checked{% endif %}>
+            <label class="form-check-label fw-medium" for="backup_auto_enabled">
+              Sauvegarde quotidienne automatique (.db.gz)
+            </label>
+          </div>
+          <div class="small text-body-secondary">Exécutée à chaud via l'API SQLite Backup (compatible mode WAL).</div>
+        </div>
+        <div class="col-sm-7">
+          <label class="form-label small fw-medium mb-1">Rétention (nombre de sauvegardes)</label>
+          <input type="number" name="backup_retention_count" min="3" max="100"
+                 value="{{ backup_settings.retention_count }}" class="form-control form-control-sm">
+        </div>
+        <div class="col-sm-5">
+          <button type="submit" class="btn btn-outline-secondary btn-sm w-100">Enregistrer</button>
+        </div>
+      </form>
+
+      <div class="mb-4">
+        <h3 class="h6 fw-semibold mb-2">Archives disponibles ({{ backups|length }})</h3>
+        {% if backups %}
+        <div class="table-responsive" style="max-height: 260px;">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead>
+              <tr class="small text-body-secondary">
+                <th>Fichier</th>
+                <th>Date</th>
+                <th class="text-end">Taille</th>
+                <th class="text-end">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for b in backups %}
+              <tr>
+                <td class="small font-monospace">{{ b.filename }}</td>
+                <td class="small text-body-secondary">{{ b.created_at }}</td>
+                <td class="small text-end text-nowrap">{{ b.size_kb }} Ko</td>
+                <td class="text-end text-nowrap">
+                  <a href="{{ url_for('download_backup', filename=b.filename) }}"
+                     class="btn btn-outline-primary btn-sm py-0 px-2" title="Télécharger">
+                    <i class="bi bi-download"></i>
+                  </a>
+                  <form method="post" action="{{ url_for('restore_backup') }}" class="d-inline"
+                        onsubmit="return confirm('Restaurer cette sauvegarde ? Une copie de sécurité sera créée avant écrasement.');">
+                    <input type="hidden" name="existing_backup" value="{{ b.filename }}">
+                    <button type="submit" class="btn btn-outline-warning btn-sm py-0 px-2" title="Restaurer">
+                      <i class="bi bi-arrow-counterclockwise"></i>
+                    </button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <div class="text-body-secondary small">Aucune sauvegarde enregistrée pour le moment.</div>
+        {% endif %}
+      </div>
+
+      <div class="border-top pt-3">
+        <h3 class="h6 fw-semibold mb-2">Restaurer depuis un fichier externe</h3>
+        <form method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data"
+              onsubmit="return confirm('Restaurer ce fichier et remplacer les données actuelles ?');">
+          <div class="mb-2">
+            <input type="file" name="backup_file" accept=".db,.gz,.sqlite,.sqlite3" class="form-control form-control-sm" required>
+          </div>
+          <div class="small text-body-secondary mb-2">
+            Accepte un fichier <code>.db</code> ou <code>.db.gz</code>. L'intégrité SQLite est vérifiée automatiquement avant restauration.
+          </div>
+          <button type="submit" class="btn btn-warning btn-sm">
+            <i class="bi bi-upload me-1"></i>Importer et restaurer
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const toggleTgTokenBtn = document.getElementById("toggleTgTokenBtn");
+    const tgBotTokenInput = document.getElementById("tgBotTokenInput");
+    const toggleTgTokenIcon = document.getElementById("toggleTgTokenIcon");
+    if (toggleTgTokenBtn && tgBotTokenInput && toggleTgTokenIcon) {
+      toggleTgTokenBtn.addEventListener("click", () => {
+        const isPwd = tgBotTokenInput.type === "password";
+        tgBotTokenInput.type = isPwd ? "text" : "password";
+        toggleTgTokenIcon.className = isPwd ? "bi bi-eye-slash" : "bi bi-eye";
+      });
+    }
+
+    const btnUpdateWoob = document.getElementById("btnUpdateWoob");
+    const spinner = document.getElementById("woobUpdateSpinner");
+    const icon = document.getElementById("woobUpdateIcon");
+    const statusEl = document.getElementById("woobUpdateStatus");
+    const logEl = document.getElementById("woobUpdateLog");
+    const versionBadge = document.getElementById("woobVersionBadge");
+
+    if (btnUpdateWoob) {
+      btnUpdateWoob.addEventListener("click", async () => {
+        btnUpdateWoob.disabled = true;
+        spinner.classList.remove("d-none");
+        icon.classList.add("d-none");
+        statusEl.textContent = "Mise à jour en cours...";
+        logEl.classList.remove("d-none");
+        logEl.textContent = "Exécution de la mise à jour Woob (pip + dépôts)...";
+
+        try {
+          const resp = await fetch("/bank/woob-update", { method: "POST" });
+          const data = await resp.json();
+          if (data.version && versionBadge) {
+            versionBadge.textContent = `Woob v${data.version}`;
+          }
+          logEl.textContent = data.log || "Aucune sortie.";
+          if (data.ok) {
+            statusEl.textContent = "Mise à jour terminée avec succès.";
+            statusEl.className = "small text-success fw-medium";
+          } else {
+            statusEl.textContent = data.status === "busy" ? "Mise à jour déjà en cours." : "Avertissement / erreur lors de la mise à jour.";
+            statusEl.className = "small text-warning fw-medium";
+          }
+        } catch (err) {
+          logEl.textContent = String(err);
+          statusEl.textContent = "Erreur réseau lors de la mise à jour.";
+          statusEl.className = "small text-danger fw-medium";
+        } finally {
+          btnUpdateWoob.disabled = false;
+          spinner.classList.add("d-none");
+          icon.classList.remove("d-none");
+        }
+      });
+    }
+  });
+</script>
+{% endblock %}

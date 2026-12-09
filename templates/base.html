@@ -258,6 +258,9 @@
           <button type="button" class="btn btn-outline-primary btn-sm d-none js-pwa-install-btn" title="Installer WebPyMoney sur l'appareil">
             <i class="bi bi-download me-1"></i><span class="d-none d-sm-inline">Installer l'app</span>
           </button>
+          <a href="{{ url_for('settings_page') }}" class="btn btn-outline-secondary btn-sm {% if request.endpoint == 'settings_page' %}active{% endif %}" title="Paramètres">
+            <i class="bi bi-gear"></i>
+          </a>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="themeToggleBtn" title="Basculer thème clair/sombre">
             <i class="bi bi-moon-stars" id="themeToggleIcon"></i>
           </button>

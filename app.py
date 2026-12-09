@@ -3608,6 +3608,22 @@ def create_app(db_path: str | None = None) -> Flask:
             flash(f"Erreur configuration Enable Banking : {exc}", "danger")
         return redirect(url_for("bank_connect", bank="revolut"))
 
+    @app.route("/settings")
+    def settings_page():
+        with db_session(app.config["DATABASE"]) as conn:
+            accounts = get_accounts_with_balances(conn, include_archived=False)
+            telegram_settings = get_telegram_settings(conn)
+            backups = list_backups(app.config["DATABASE"])
+            backup_settings = get_backup_settings(conn)
+        return render_template(
+            "settings.html",
+            accounts=accounts,
+            telegram_settings=telegram_settings,
+            backups=backups,
+            backup_settings=backup_settings,
+            woob_version=woob_sync.get_woob_version(),
+        )
+
     @app.route("/settings/telegram", methods=["POST"])
     def save_telegram_settings_route():
         payload = {
@@ -3623,7 +3639,7 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             save_telegram_settings(conn, payload)
         flash("Paramètres de notifications Telegram enregistrés.", "success")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("settings_page"))
 
     @app.route("/settings/telegram/test", methods=["POST"])
     def test_telegram_settings_route():
@@ -3673,7 +3689,7 @@ def create_app(db_path: str | None = None) -> Flask:
             flash("Notification Telegram de test envoyée avec succès !", "success")
         else:
             flash(f"Échec de l'envoi du test Telegram : {msg}", "danger")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("settings_page"))
 
     @app.route("/bank/enablebanking/auth", methods=["POST"])
     def bank_enablebanking_auth():
@@ -4307,7 +4323,7 @@ def create_app(db_path: str | None = None) -> Flask:
         with db_session(app.config["DATABASE"]) as conn:
             save_backup_settings(conn, auto_enabled=auto_enabled, retention_count=retention)
         flash("Paramètres de sauvegarde automatique enregistrés.", "success")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("settings_page"))
 
     @app.route("/backups/create", methods=["POST"])
     def create_manual_backup():
@@ -4319,7 +4335,7 @@ def create_app(db_path: str | None = None) -> Flask:
             retention_count=settings["retention_count"],
         )
         flash(f"Sauvegarde créée : {info['filename']} ({info['size_kb']} Ko).", "success")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("settings_page"))
 
     @app.route("/backups/<path:filename>/download")
     def download_backup(filename: str):
@@ -4349,14 +4365,14 @@ def create_app(db_path: str | None = None) -> Flask:
             target = os.path.join(backup_dir, existing_name)
             if not os.path.isfile(target):
                 flash("Archive sélectionnée introuvable.", "danger")
-                return redirect(url_for("bank_connect"))
+                return redirect(url_for("settings_page"))
             ok, msg = restore_backup_file(app.config["DATABASE"], target)
         else:
             flash("Veuillez choisir une sauvegarde existante ou importer un fichier .db / .db.gz.", "warning")
-            return redirect(url_for("bank_connect"))
+            return redirect(url_for("settings_page"))
 
         flash(msg, "success" if ok else "danger")
-        return redirect(url_for("bank_connect"))
+        return redirect(url_for("settings_page"))
 
     @app.route("/categories/rules/bootstrap", methods=["POST"])
     def bootstrap_category_rules():
