@@ -2173,6 +2173,34 @@ def create_app(db_path: str | None = None) -> Flask:
             reconciled = "all"
 
         clauses = ["a.is_archived = 0"]
+
+        duplicates = (request.args.get("duplicates") or "").strip()
+
+        if duplicates == "same_day":
+
+            clauses.append(
+
+                "EXISTS (SELECT 1 FROM transactions t2 WHERE t2.id != t.id "
+
+                "AND t2.account_id = t.account_id AND t2.date = t.date "
+
+                "AND ABS(t2.amount - t.amount) < 0.005)"
+
+            )
+
+        elif duplicates == "near_7d":
+
+            clauses.append(
+
+                "EXISTS (SELECT 1 FROM transactions t2 WHERE t2.id != t.id "
+
+                "AND t2.account_id = t.account_id "
+
+                "AND ABS(julianday(t2.date) - julianday(t.date)) <= 7 "
+
+                "AND ABS(t2.amount - t.amount) < 0.005)"
+
+            )
         params: list[Any] = []
 
         if account_id is not None:
@@ -2235,7 +2263,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 LEFT JOIN categories c ON c.id = t.category_id
                 LEFT JOIN recurring_transactions r ON r.id = t.recurring_id
                 WHERE {' AND '.join(clauses)}
-                ORDER BY t.date DESC, t.id DESC
+                ORDER BY {"ABS(t.amount) DESC, t.date DESC, t.id DESC" if duplicates else "t.date DESC, t.id DESC"}
                 LIMIT 500
                 """,
                 params,
@@ -2310,6 +2338,7 @@ def create_app(db_path: str | None = None) -> Flask:
             filtered_income=filtered_income,
             filtered_expense=filtered_expense,
             filtered_net=round(filtered_income - filtered_expense, 2),
+            duplicates=duplicates,
         )
 
     @app.route("/transactions/create", methods=["POST"])

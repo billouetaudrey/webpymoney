@@ -99,6 +99,14 @@
         <option value="no" {% if filters.reconciled == 'no' %}selected{% endif %}>À rapprocher</option>
       </select>
     </div>
+  <div class="col-md-3">
+    <label class="form-label small text-body-secondary mb-1">Doublons</label>
+    <select name="duplicates" class="form-select form-select-sm" onchange="this.form.submit()">
+      <option value="">Tous (sans filtre doublon)</option>
+      <option value="same_day" {% if duplicates == 'same_day' %}selected{% endif %}>Doublons (même date &amp; montant)</option>
+      <option value="near_7d" {% if duplicates == 'near_7d' %}selected{% endif %}>Doublons proches (±7 j, même montant)</option>
+    </select>
+  </div>
     <div class="col-6 col-md-2">
       <label class="form-label small text-body-secondary mb-1">Recherche</label>
       <input type="text" name="q" id="txSearchInput" class="form-control form-control-sm" value="{{ filters.q }}" placeholder="Libellé ou note...">
