@@ -77,7 +77,7 @@
       </thead>
       <tbody>
         {% for rule in rules %}
-        <tr class="{% if not rule.is_active %}opacity-50{% endif %}">
+        <tr class="{% if not rule.is_active %}opacity-50{% endif %}{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %} table-danger{% endif %}{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %} table-danger{% endif %}{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %} table-danger{% endif %}">
           <td>
             {% if rule.is_active %}
               <span class="badge text-bg-success">Actif</span>
@@ -103,7 +103,7 @@
               <i class="bi {{ rule.category_icon }} me-1"></i>{{ rule.category_name }}
             </span>
           </td>
-          <td class="small">{{ frequency_labels.get(rule.frequency, rule.frequency) }}</td>
+          <td class="small">{{ frequency_labels.get(rule.frequency, rule.frequency) }}</td{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}>
           <td class="small tabular-nums">
             <span class="{% if rule.is_active and rule.next_due_date <= today_iso %}text-warning fw-bold{% endif %}">
               {{ rule.next_due_date | date_fr }}
@@ -118,7 +118,7 @@
                 <i class="bi bi-play-fill"></i>
               </button>
             </form>
-            <form method="post" action="{{ url_for('skip_recurring', rec_id=rule.id) }}" class="d-inline" title="Ignorer uniquement la prochaine échéance (passer à la suivante)" onsubmit="return confirm('Ignorer l\'échéance du {{ rule.next_due_date | date_fr }} pour « {{ rule.payee }} » et passer à la suivante ?');">
+            <form method="post" action="{{ url_for('skip_recurring', rec_id=rule.id) }}" class="d-inline" title="Ignorer uniquement la prochaine échéance (p{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}asser à la suivante)" onsubmit="return confirm('Ignorer l\'échéance du {{ rule.next_due_date | date_fr }} pour « {{ rule.payee }} » et passer à la suivante ?');">
               <button type="submit" class="btn btn-sm btn-outline-warning" {% if not rule.is_active %}disabled{% endif %}>
                 <i class="bi bi-skip-forward-fill"></i>
               </button>
@@ -138,7 +138,7 @@
               data-sign="{% if rule.amount >= 0 %}income{% else %}expense{% endif %}"
               data-amount="{{ '%.2f'|format(rule.amount|abs) }}"
               data-frequency="{{ rule.frequency }}"
-              data-nextdue="{{ rule.next_due_date }}"
+              data-nextdue="{{ rule.next_due_date }}{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}"
               data-enddate="{{ rule.end_date or '' }}"
               data-auto="{{ rule.auto_create }}"
               title="Modifier">
