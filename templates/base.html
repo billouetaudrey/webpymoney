@@ -1369,6 +1369,90 @@
         pwaInstallBtns.forEach((b) => b.classList.add("d-none"));
       });
     });
+
+    // Clickable sorting on Date / Échéance and Montant table headers
+    const parseCellVal = (cell, kind) => {
+      const raw = (cell ? cell.textContent : "").trim();
+      if (kind === "date") {
+        const mFr = raw.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+        if (mFr) return Number(`${mFr[3]}${mFr[2]}${mFr[1]}`);
+        const mIso = raw.match(/(\d{4})-(\d{2})-(\d{2})/);
+        if (mIso) return Number(`${mIso[1]}${mIso[2]}${mIso[3]}`);
+        return 0;
+      }
+      const cleaned = raw.replace(/[\s\u00a0\u202f€]/g, "").replace(",", ".");
+      const mNum = cleaned.match(/[+-]?\d+(?:\.\d+)?/);
+      return mNum ? parseFloat(mNum[0]) : 0;
+    };
+
+    document.querySelectorAll("table").forEach((table) => {
+      const thead = table.querySelector("thead");
+      const tbody = table.querySelector("tbody");
+      if (!thead || !tbody) return;
+
+      const headers = Array.from(thead.querySelectorAll("th"));
+      headers.forEach((th) => {
+        const label = th.textContent.trim().toLowerCase();
+        let kind = null;
+        if (label.includes("date") || label.includes("échéance") || label.includes("echeance")) {
+          kind = "date";
+        } else if (label.includes("montant")) {
+          kind = "amount";
+        }
+        if (!kind) return;
+
+        th.style.cursor = "pointer";
+        th.style.userSelect = "none";
+        th.title = "Cliquer pour trier";
+
+        const icon = document.createElement("i");
+        icon.className = "bi bi-arrow-down-up ms-1 small opacity-50 js-sort-icon";
+        th.appendChild(icon);
+
+        th.addEventListener("click", () => {
+          const colIdx = th.cellIndex;
+          const rows = Array.from(tbody.querySelectorAll("tr")).filter(
+            (r) => !r.querySelector("td[colspan]")
+          );
+          if (rows.length < 2) return;
+
+          let dir = th.dataset.sortDir;
+          if (!dir) {
+            let isAsc = true;
+            for (let i = 0; i < rows.length - 1; i++) {
+              const a = parseCellVal(rows[i].cells[colIdx], kind);
+              const b = parseCellVal(rows[i + 1].cells[colIdx], kind);
+              if (a !== b) {
+                isAsc = a < b;
+                break;
+              }
+            }
+            dir = isAsc ? "desc" : "asc";
+          } else {
+            dir = dir === "asc" ? "desc" : "asc";
+          }
+
+          headers.forEach((h) => {
+            delete h.dataset.sortDir;
+            const ic = h.querySelector(".js-sort-icon");
+            if (ic) ic.className = "bi bi-arrow-down-up ms-1 small opacity-50 js-sort-icon";
+          });
+          th.dataset.sortDir = dir;
+          icon.className =
+            dir === "asc"
+              ? "bi bi-sort-up ms-1 small text-primary js-sort-icon"
+              : "bi bi-sort-down ms-1 small text-primary js-sort-icon";
+
+          rows.sort((rowA, rowB) => {
+            const valA = parseCellVal(rowA.cells[colIdx], kind);
+            const valB = parseCellVal(rowB.cells[colIdx], kind);
+            return dir === "asc" ? valA - valB : valB - valA;
+          });
+
+          rows.forEach((r) => tbody.appendChild(r));
+        });
+      });
+    });
   });
 </script>
 {% block scripts %}{% endblock %}
