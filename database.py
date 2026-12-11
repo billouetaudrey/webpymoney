@@ -285,7 +285,35 @@ def init_db(db_path: str | None = None) -> None:
                 )
                 WHERE id = NEW.id;
             END;
-            """
+            
+            CREATE TABLE IF NOT EXISTS ignored_fitids (
+                account_id INTEGER NOT NULL,
+                fitid TEXT NOT NULL,
+                deleted_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (account_id, fitid)
+            );
+
+            CREATE TRIGGER IF NOT EXISTS trg_transactions_save_deleted_fitid
+            BEFORE DELETE ON transactions
+            FOR EACH ROW
+            WHEN OLD.fitid IS NOT NULL AND OLD.fitid != ''
+            BEGIN
+                INSERT OR IGNORE INTO ignored_fitids (account_id, fitid)
+                VALUES (OLD.account_id, OLD.fitid);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_transactions_block_ignored_fitid
+            BEFORE INSERT ON transactions
+            FOR EACH ROW
+            WHEN NEW.fitid IS NOT NULL AND NEW.fitid != ''
+              AND EXISTS (
+                  SELECT 1 FROM ignored_fitids
+                  WHERE account_id = NEW.account_id AND fitid = NEW.fitid
+              )
+            BEGIN
+                SELECT RAISE(IGNORE);
+            END;
+        """
         )
         for row in conn.execute("SELECT id, payee, memo, transfer_group_id FROM recurring_transactions WHERE COALESCE(payment_method, '') = ''").fetchall():
             pm = infer_payment_method(row["payee"], row["memo"], is_transfer=bool(row["transfer_group_id"]))
