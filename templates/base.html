@@ -481,6 +481,15 @@
           </select>
         </div>
         <div class="col-md-6">
+          <label class="form-label">Mode de paiement</label>
+          <select name="payment_method" class="form-select">
+            <option value="">Auto / Non précisé</option>
+            {% for code, label, icon, color in payment_methods %}
+              <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
           <label class="form-label">Notes / Mémo</label>
           <input type="text" name="memo" class="form-control" placeholder="Optionnel">
         </div>

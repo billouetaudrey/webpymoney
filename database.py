@@ -244,6 +244,63 @@ def init_db(db_path: str | None = None) -> None:
         }
         if "transfer_group_id" not in rec_cols:
             conn.execute("ALTER TABLE recurring_transactions ADD COLUMN transfer_group_id TEXT")
+        if "payment_method" not in tx_cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
+        if "payment_method" not in rec_cols:
+            conn.execute("ALTER TABLE recurring_transactions ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
+
+        conn.executescript(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_transactions_infer_payment_method
+            AFTER INSERT ON transactions
+            FOR EACH ROW
+            WHEN COALESCE(NEW.payment_method, '') = ''
+            BEGIN
+                UPDATE transactions
+                SET payment_method = COALESCE(
+                    NULLIF((SELECT payment_method FROM recurring_transactions WHERE id = NEW.recurring_id), ''),
+                    CASE
+                        WHEN NEW.is_transfer = 1 OR LOWER(COALESCE(NEW.source, '')) = 'transfer' THEN 'virement'
+                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%chèque%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%cheque%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%remise de ch%' THEN 'cheque'
+                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prélèvement%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prelevement%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prélèvt%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prelevt%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE 'prel %' THEN 'prelevement'
+                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%virement%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%vir inst%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE 'vir %'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%wero%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%versement%' THEN 'virement'
+                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%paiement par carte%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%carte bancaire%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%sans contact%' THEN 'carte'
+                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%retrait%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%espèces%'
+                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%especes%' THEN 'especes'
+                        ELSE ''
+                    END
+                )
+                WHERE id = NEW.id;
+            END;
+            """
+        )
+        for row in conn.execute("SELECT id, payee, memo, transfer_group_id FROM recurring_transactions WHERE COALESCE(payment_method, '') = ''").fetchall():
+            pm = infer_payment_method(row["payee"], row["memo"], is_transfer=bool(row["transfer_group_id"]))
+            if pm:
+                conn.execute("UPDATE recurring_transactions SET payment_method = ? WHERE id = ?", (pm, row["id"]))
+        for row in conn.execute("SELECT id, payee, memo, source, is_transfer, recurring_id FROM transactions WHERE COALESCE(payment_method, '') = ''").fetchall():
+            pm = ""
+            if row["recurring_id"]:
+                r_row = conn.execute("SELECT payment_method FROM recurring_transactions WHERE id = ?", (row["recurring_id"],)).fetchone()
+                if r_row and r_row["payment_method"]:
+                    pm = r_row["payment_method"]
+            if not pm:
+                pm = infer_payment_method(row["payee"], row["memo"], row["source"], row["is_transfer"])
+            if pm:
+                conn.execute("UPDATE transactions SET payment_method = ? WHERE id = ?", (pm, row["id"]))
 
         conn.execute(
             """
@@ -751,3 +808,44 @@ def set_app_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
         """,
         (key, encoded),
     )
+
+
+PAYMENT_METHODS = [
+    ("cheque", "Chèque", "bi-journal-check", "warning"),
+    ("prelevement", "Prélèvement", "bi-arrow-repeat", "primary"),
+    ("virement", "Virement", "bi-arrow-left-right", "info"),
+    ("carte", "Carte bancaire", "bi-credit-card", "secondary"),
+    ("especes", "Espèces", "bi-cash-coin", "success"),
+]
+PAYMENT_METHOD_MAP = {code: (label, icon, color) for code, label, icon, color in PAYMENT_METHODS}
+
+
+def normalize_payment_method(val: str | None) -> str:
+    raw = (val or "").strip().lower()
+    if raw in PAYMENT_METHOD_MAP:
+        return raw
+    aliases = {
+        "chèque": "cheque",
+        "prélèvement": "prelevement",
+        "cb": "carte",
+        "carte bancaire": "carte",
+        "espèces": "especes",
+    }
+    return aliases.get(raw, "")
+
+
+def infer_payment_method(payee: str = "", memo: str = "", source: str = "", is_transfer: int | bool = 0) -> str:
+    if is_transfer or (source or "").strip().lower() == "transfer":
+        return "virement"
+    blob = f" {(payee or '').lower()} {(memo or '').lower()} "
+    if any(k in blob for k in ("chèque", "cheque", "remise de ch", "chq ")):
+        return "cheque"
+    if any(k in blob for k in ("prélèvement", "prelevement", "prélèvt", "prelevt", "prel ")):
+        return "prelevement"
+    if any(k in blob for k in ("virement", "vir inst", " vir ", "wero", "versement")):
+        return "virement"
+    if any(k in blob for k in ("paiement par carte", "carte bancaire", " cb ", "sans contact")):
+        return "carte"
+    if any(k in blob for k in ("retrait", "espèces", "especes", " dab ")):
+        return "especes"
+    return ""

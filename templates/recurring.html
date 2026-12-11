@@ -262,6 +262,15 @@
           <input type="date" name="end_date" class="form-control">
         </div>
         <div class="col-12">
+          <label class="form-label">Mode de paiement</label>
+          <select name="payment_method" class="form-select">
+            <option value="">Auto / Non précisé</option>
+            {% for code, label, icon, color in payment_methods %}
+              <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
           <label class="form-label">Notes / Mémo</label>
           <input type="text" name="memo" class="form-control" placeholder="Optionnel">
         </div>
@@ -336,6 +345,15 @@
         <div class="col-md-4">
           <label class="form-label">Date de fin</label>
           <input type="date" name="end_date" id="editRecEndDate" class="form-control">
+        </div>
+        <div class="col-12">
+          <label class="form-label">Mode de paiement</label>
+          <select name="payment_method" id="editRecPaymentMethod" class="form-select">
+            <option value="">-- Non précisé --</option>
+            {% for code, label, icon, color in payment_methods %}
+              <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </select>
         </div>
         <div class="col-12">
           <label class="form-label">Mémo</label>
@@ -441,6 +459,7 @@
         document.getElementById("editRecNextDue").value = d.nextdue;
         document.getElementById("editRecEndDate").value = d.enddate || "";
         document.getElementById("editRecMemo").value = d.memo || "";
+        document.getElementById("editRecPaymentMethod").value = d.paymentMethod || "";
         document.getElementById("editRecAuto").checked = d.auto === "1";
       });
     });

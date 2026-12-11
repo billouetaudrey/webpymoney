@@ -7,6 +7,7 @@ import difflib
 import json
 import os
 import sqlite3
+from database import PAYMENT_METHODS, PAYMENT_METHOD_MAP, normalize_payment_method, infer_payment_method
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -2157,6 +2158,13 @@ def create_app(db_path: str | None = None) -> Flask:
     # ------------------------------------------------------------------
     # Transactions & OFX Import
     # ------------------------------------------------------------------
+    @app.context_processor
+    def inject_payment_methods():
+        return {
+            "payment_methods": PAYMENT_METHODS,
+            "payment_method_map": PAYMENT_METHOD_MAP,
+        }
+
     @app.route("/transactions")
     def transactions():
         account_id = _safe_int(request.args.get("account_id"))
@@ -2175,6 +2183,10 @@ def create_app(db_path: str | None = None) -> Flask:
         clauses = ["a.is_archived = 0"]
 
         duplicates = (request.args.get("duplicates") or "").strip()
+        payment_method = normalize_payment_method(request.args.get("payment_method"))
+        if payment_method:
+            clauses.append("t.payment_method = ?")
+            params.append(payment_method)
 
         if duplicates == "same_day":
 
@@ -2338,7 +2350,7 @@ def create_app(db_path: str | None = None) -> Flask:
             filtered_income=filtered_income,
             filtered_expense=filtered_expense,
             filtered_net=round(filtered_income - filtered_expense, 2),
-            duplicates=duplicates,
+            duplicates=duplicates, payment_method=payment_method,
         )
 
     @app.route("/transactions/create", methods=["POST"])
@@ -2363,14 +2375,15 @@ def create_app(db_path: str | None = None) -> Flask:
                 is_transfer_category(conn, category_id, payee=payee, memo=memo)
                 or is_internal_transfer_label(payee, memo)
             ) else 0
+            pm_val = normalize_payment_method(request.form.get("payment_method")) or infer_payment_method(payee, memo, "manual", tx_is_transfer)
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    account_id, category_id, date, payee, memo, amount, source, is_reconciled, is_transfer
+                    account_id, category_id, date, payee, memo, payment_method, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)
                 """,
-                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer),
+                (account_id, category_id, tx_date, payee, memo, pm_val, signed_amount, is_reconciled, tx_is_transfer),
             )
             if not tx_is_transfer and category_id:
                 learn_category_from_transaction(
@@ -2406,10 +2419,10 @@ def create_app(db_path: str | None = None) -> Flask:
         cur_out = conn.execute(
             """
             INSERT INTO recurring_transactions (
-                account_id, category_id, transfer_group_id, payee, memo, amount,
+                account_id, category_id, transfer_group_id, payee, memo, payment_method, amount,
                 frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            VALUES (?, ?, ?, ?, ?, 'virement', ?, ?, ?, ?, ?, ?, ?, 1)
             """,
             (
                 from_account_id,
@@ -2431,10 +2444,10 @@ def create_app(db_path: str | None = None) -> Flask:
         cur_in = conn.execute(
             """
             INSERT INTO recurring_transactions (
-                account_id, category_id, transfer_group_id, payee, memo, amount,
+                account_id, category_id, transfer_group_id, payee, memo, payment_method, amount,
                 frequency, day_of_month, start_date, end_date, next_due_date, auto_create, is_active
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            VALUES (?, ?, ?, ?, ?, 'virement', ?, ?, ?, ?, ?, ?, ?, 1)
             """,
             (
                 to_account_id,
@@ -2575,18 +2588,18 @@ def create_app(db_path: str | None = None) -> Flask:
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled, is_transfer
+                    account_id, category_id, transfer_group_id, date, payee, memo, payment_method, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1, 1)
+                VALUES (?, ?, ?, ?, ?, ?, 'virement', ?, 'transfer', 1, 1)
                 """,
                 (from_account_id, cat_id, group_id, tx_date, f"Virement vers {dst['name']}", memo, -amount),
             )
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    account_id, category_id, transfer_group_id, date, payee, memo, amount, source, is_reconciled, is_transfer
+                    account_id, category_id, transfer_group_id, date, payee, memo, payment_method, amount, source, is_reconciled, is_transfer
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 1, 1)
+                VALUES (?, ?, ?, ?, ?, ?, 'virement', ?, 'transfer', 1, 1)
                 """,
                 (to_account_id, cat_id, group_id, tx_date, f"Virement depuis {src['name']}", memo, amount),
             )
@@ -2678,19 +2691,21 @@ def create_app(db_path: str | None = None) -> Flask:
             day_of_month = next_due_dt.day
             last_gen = tx["date"] if link_source_tx else None
 
+            pm_val = normalize_payment_method(request.form.get("payment_method")) or normalize_payment_method(tx["payment_method"]) or infer_payment_method(payee, memo)
             cursor = conn.execute(
                 """
                 INSERT INTO recurring_transactions (
-                    account_id, category_id, payee, memo, amount, frequency,
+                    account_id, category_id, payee, memo, payment_method, amount, frequency,
                     day_of_month, start_date, end_date, next_due_date, last_generated_date, auto_create, is_active
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 (
                     account_id,
                     category_id,
                     payee,
                     memo,
+                    pm_val,
                     signed_amount,
                     frequency,
                     day_of_month,
@@ -2748,13 +2763,14 @@ def create_app(db_path: str | None = None) -> Flask:
                 or is_transfer_category(conn, category_id, payee=payee, memo=memo)
                 or is_internal_transfer_label(payee, memo)
             ) else 0
+            pm_val = normalize_payment_method(request.form.get("payment_method"))
             conn.execute(
                 """
                 UPDATE transactions
-                SET account_id = ?, category_id = ?, date = ?, payee = ?, memo = ?, amount = ?, is_reconciled = ?, is_transfer = ?
+                SET account_id = ?, category_id = ?, date = ?, payee = ?, memo = ?, payment_method = ?, amount = ?, is_reconciled = ?, is_transfer = ?
                 WHERE id = ?
                 """,
-                (account_id, category_id, tx_date, payee, memo, signed_amount, is_reconciled, tx_is_transfer, tx_id),
+                (account_id, category_id, tx_date, payee, memo, pm_val, signed_amount, is_reconciled, tx_is_transfer, tx_id),
             )
             if not tx_is_transfer and category_id:
                 learn_category_from_transaction(
@@ -3006,19 +3022,21 @@ def create_app(db_path: str | None = None) -> Flask:
 
                 signed_amt = raw_amount if tx_sign == "income" else -raw_amount
                 next_iso = next_dt.isoformat()
+                pm_val = normalize_payment_method(tx["payment_method"]) or infer_payment_method(payee, memo)
                 cur = conn.execute(
                     """
                     INSERT INTO recurring_transactions (
-                        account_id, category_id, payee, memo, amount, frequency,
+                        account_id, category_id, payee, memo, payment_method, amount, frequency,
                         day_of_month, start_date, next_due_date, last_generated_date, auto_create, is_active
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
                     """,
                     (
                         acc_id,
                         cat_id,
                         payee,
                         memo,
+                        pm_val,
                         signed_amt,
                         frequency,
                         next_dt.day,
@@ -3910,19 +3928,21 @@ def create_app(db_path: str | None = None) -> Flask:
         day_of_month = start_dt.day
 
         with db_session(app.config["DATABASE"]) as conn:
+            pm_val = normalize_payment_method(request.form.get("payment_method")) or infer_payment_method(payee, memo)
             cursor = conn.execute(
                 """
                 INSERT INTO recurring_transactions (
-                    account_id, category_id, payee, memo, amount, frequency,
+                    account_id, category_id, payee, memo, payment_method, amount, frequency,
                     day_of_month, start_date, end_date, next_due_date, auto_create, is_active
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 (
                     account_id,
                     category_id,
                     payee,
                     memo,
+                    pm_val,
                     signed_amount,
                     frequency,
                     day_of_month,
@@ -3966,10 +3986,11 @@ def create_app(db_path: str | None = None) -> Flask:
         next_dt = parse_iso_date(next_due_str)
 
         with db_session(app.config["DATABASE"]) as conn:
+            pm_val = normalize_payment_method(request.form.get("payment_method"))
             conn.execute(
                 """
                 UPDATE recurring_transactions
-                SET account_id = ?, category_id = ?, payee = ?, memo = ?, amount = ?,
+                SET account_id = ?, category_id = ?, payee = ?, memo = ?, payment_method = ?, amount = ?,
                     frequency = ?, day_of_month = ?, next_due_date = ?, end_date = ?, auto_create = ?
                 WHERE id = ?
                 """,
@@ -3978,6 +3999,7 @@ def create_app(db_path: str | None = None) -> Flask:
                     category_id,
                     payee,
                     memo,
+                    pm_val,
                     signed_amount,
                     frequency,
                     next_dt.day,

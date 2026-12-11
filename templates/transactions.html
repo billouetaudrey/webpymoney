@@ -108,6 +108,15 @@
     </select>
   </div>
     <div class="col-6 col-md-2">
+      <label class="form-label small text-body-secondary mb-1">Mode paiement</label>
+      <select name="payment_method" class="form-select form-select-sm" onchange="this.form.submit()">
+        <option value="">Tous</option>
+        {% for code, label, icon, color in payment_methods %}
+          <option value="{{ code }}" {% if payment_method == code %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
       <label class="form-label small text-body-secondary mb-1">Recherche</label>
       <input type="text" name="q" id="txSearchInput" class="form-control form-control-sm" value="{{ filters.q }}" placeholder="Libellé ou note...">
     </div>
@@ -166,6 +175,7 @@
               data-date="{{ tx.date | date_fr }}"
               data-payee="{{ tx.payee }}"
               data-memo="{{ tx.memo }}"
+              data-payment-method="{{ tx.payment_method or '' }}"
               data-category="{{ tx.category_name }}"
               data-source="{{ tx.source }}"
               data-fitid="{{ tx.fitid or '' }}"
@@ -188,8 +198,12 @@
           <td class="small">{{ tx.account_name }}</td>
           <td>
             <div class="{% if tx.is_unseen %}fw-bold text-primary-emphasis{% else %}fw-medium{% endif %}">{{ tx.payee }}{% if tx.is_unseen %}<span class="badge text-bg-primary ms-1">Nouveau</span>{% endif %}</div>
+            {% if tx.payment_method and tx.payment_method in payment_method_map %}
+              {% set pm_label, pm_icon, pm_color = payment_method_map[tx.payment_method] %}
+              <span class="badge text-bg-{{ pm_color }} bg-opacity-75 me-1"><i class="bi {{ pm_icon }} me-1"></i>{{ pm_label }}</span>
+            {% endif %}
             {% if tx.memo %}
-              <small class="text-body-secondary d-block">{{ tx.memo }}</small>
+              <small class="text-body-secondary d-inline-block">{{ tx.memo }}</small>
             {% endif %}
           </td>
           <td class="tx-cat-cell">
@@ -224,6 +238,7 @@
               data-date="{{ tx.date }}"
               data-payee="{{ tx.payee }}"
               data-memo="{{ tx.memo }}"
+              data-payment-method="{{ tx.payment_method or '' }}"
               data-sign="{% if tx.amount >= 0 %}income{% else %}expense{% endif %}"
               data-amount="{{ '%.2f'|format(tx.amount|abs) }}"
               data-is-transfer="{{ 1 if (tx.source == 'transfer' or tx.is_transfer or tx.transfer_group_id) else 0 }}"
@@ -241,6 +256,7 @@
               data-date="{{ tx.date }}"
               data-payee="{{ tx.payee }}"
               data-memo="{{ tx.memo }}"
+              data-payment-method="{{ tx.payment_method or '' }}"
               data-sign="{% if tx.amount >= 0 %}income{% else %}expense{% endif %}"
               data-amount="{{ '%.2f'|format(tx.amount|abs) }}"
               data-reconciled="{{ tx.is_reconciled }}"
@@ -346,6 +362,15 @@
             <option value="">-- Non catégorisé --</option>
             {% for cat in categories %}
               <option value="{{ cat.id }}">{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Mode de paiement</label>
+          <select name="payment_method" id="editTxPaymentMethod" class="form-select">
+            <option value="">-- Non précisé --</option>
+            {% for code, label, icon, color in payment_methods %}
+              <option value="{{ code }}">{{ label }}</option>
             {% endfor %}
           </select>
         </div>
@@ -507,6 +532,15 @@
           <input type="text" name="memo" id="makeRecMemo" class="form-control">
         </div>
         <div class="col-12">
+          <label class="form-label">Mode de paiement</label>
+          <select name="payment_method" id="makeRecPaymentMethod" class="form-select">
+            <option value="">Auto / Non précisé</option>
+            {% for code, label, icon, color in payment_methods %}
+              <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
           <div class="form-check mb-1">
             <input class="form-check-input" type="checkbox" name="auto_create" id="makeRecAutoCreate" checked>
             <label class="form-check-label small" for="makeRecAutoCreate">Créer automatiquement à l'échéance</label>
@@ -654,6 +688,7 @@
         document.getElementById("editTxDate").value = d.date;
         document.getElementById("editTxPayee").value = d.payee;
         document.getElementById("editTxMemo").value = d.memo || "";
+        document.getElementById("editTxPaymentMethod").value = d.paymentMethod || "";
         document.getElementById("editTxSign").value = d.sign;
         document.getElementById("editTxAmount").value = d.amount;
         document.getElementById("editTxReconciled").checked = d.reconciled === "1";
@@ -731,6 +766,7 @@
         document.getElementById("makeRecCategory").value = d.category || "";
         document.getElementById("makeRecPayee").value = d.payee || "";
         document.getElementById("makeRecMemo").value = d.memo || "";
+        document.getElementById("makeRecPaymentMethod").value = d.paymentMethod || "";
         document.getElementById("makeRecAmount").value = d.amount || "";
         document.getElementById("makeRecEndDate").value = "";
         document.getElementById("makeRecAutoCreate").checked = true;
