@@ -1481,14 +1481,25 @@ document.addEventListener("DOMContentLoaded", () => {
     ["especes", "Espèces"],
   ];
 
+  function findSignSelect(form) {
+    if (!form) return null;
+    return (
+      form.querySelector('select[name="sign"], select[name="tx_sign"], select[name="type"]') ||
+      Array.from(form.querySelectorAll("select")).find((s) => s.querySelector('option[value="income"]')) ||
+      null
+    );
+  }
+
   function syncFormPaymentMethods(form) {
     if (!form) return;
-    const signEl = form.querySelector('select[name="sign"]');
+    const signEl = findSignSelect(form);
     const pmEl = form.querySelector('select[name="payment_method"]');
     if (!signEl || !pmEl) return;
 
     const currentVal = pmEl.value;
-    const firstOpt = pmEl.options[0] ? [pmEl.options[0].value, pmEl.options[0].textContent] : ["", "Auto / Non précisé"];
+    const firstOpt = pmEl.options[0]
+      ? [pmEl.options[0].value, pmEl.options[0].textContent]
+      : ["", "Auto / Non précisé"];
     const items = signEl.value === "income" ? INCOME_OPTIONS : EXPENSE_OPTIONS;
 
     pmEl.innerHTML = "";
@@ -1514,13 +1525,16 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   document.querySelectorAll("form").forEach((form) => {
-    const signEl = form.querySelector('select[name="sign"]');
+    const signEl = findSignSelect(form);
     if (signEl && form.querySelector('select[name="payment_method"]')) {
       syncFormPaymentMethods(form);
       signEl.addEventListener("change", () => syncFormPaymentMethods(form));
     }
   });
 
+  document.addEventListener("show.bs.modal", (ev) => {
+    setTimeout(() => syncFormPaymentMethods(ev.target.querySelector("form")), 0);
+  });
   document.addEventListener("shown.bs.modal", (ev) => {
     syncFormPaymentMethods(ev.target.querySelector("form"));
   });
