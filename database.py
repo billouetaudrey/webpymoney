@@ -251,40 +251,51 @@ def init_db(db_path: str | None = None) -> None:
 
         conn.executescript(
             """
-            CREATE TRIGGER IF NOT EXISTS trg_transactions_infer_payment_method
-            AFTER INSERT ON transactions
-            FOR EACH ROW
-            WHEN COALESCE(NEW.payment_method, '') = ''
-            BEGIN
-                UPDATE transactions
-                SET payment_method = COALESCE(
-                    NULLIF((SELECT payment_method FROM recurring_transactions WHERE id = NEW.recurring_id), ''),
-                    CASE
-                        WHEN NEW.is_transfer = 1 OR LOWER(COALESCE(NEW.source, '')) = 'transfer' THEN 'virement'
-                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%chèque%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%cheque%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%remise de ch%' THEN 'cheque'
-                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prélèvement%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prelevement%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prélèvt%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prelevt%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE 'prel %' THEN 'prelevement'
-                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%virement%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%vir inst%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE 'vir %'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%wero%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%versement%' THEN 'virement'
-                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%paiement par carte%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%carte bancaire%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%sans contact%' THEN 'carte'
-                        WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%retrait%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%espèces%'
-                          OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%especes%' THEN 'especes'
-                        ELSE ''
-                    END
-                )
-                WHERE id = NEW.id;
-            END;
+            DROP TRIGGER IF EXISTS trg_transactions_infer_payment_method;
+        CREATE TRIGGER trg_transactions_infer_payment_method
+        AFTER INSERT ON transactions
+        FOR EACH ROW
+        WHEN COALESCE(NEW.payment_method, '') = ''
+        BEGIN
+            UPDATE transactions
+            SET payment_method = COALESCE(
+                NULLIF((SELECT payment_method FROM recurring_transactions WHERE id = NEW.recurring_id), ''),
+                CASE
+                    WHEN NEW.is_transfer = 1 OR LOWER(COALESCE(NEW.source, '')) = 'transfer' THEN 'virement'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%remise de ch%'
+                      OR (
+                          (LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%dépôt%'
+                           OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%depot%')
+                          AND (LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%chèque%'
+                               OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%cheque%')
+                      ) THEN 'depot_cheque'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%dépôt%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%depot%' THEN 'depot_especes'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%versement%' THEN 'versement'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%chèque%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%cheque%' THEN
+                        CASE WHEN NEW.amount > 0 THEN 'depot_cheque' ELSE 'cheque' END
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prélèvement%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prelevement%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prélèvt%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%prelevt%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE 'prel %' THEN 'prelevement'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%virement%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%vir inst%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE 'vir %'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%wero%' THEN 'virement'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%paiement par carte%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%carte bancaire%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%sans contact%' THEN 'carte'
+                    WHEN LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%retrait%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%espèces%'
+                      OR LOWER(COALESCE(NEW.payee, '') || ' ' || COALESCE(NEW.memo, '')) LIKE '%especes%' THEN
+                        CASE WHEN NEW.amount > 0 THEN 'depot_especes' ELSE 'especes' END
+                    ELSE ''
+                END
+            )
+            WHERE id = NEW.id;
+        END;
             
             CREATE TABLE IF NOT EXISTS ignored_fitids (
                 account_id INTEGER NOT NULL,
@@ -839,13 +850,17 @@ def set_app_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
 
 
 PAYMENT_METHODS = [
+    ("versement", "Versement", "bi-box-arrow-in-down", "success"),
+    ("virement", "Virement", "bi-arrow-left-right", "info"),
+    ("depot_especes", "Dépôt d'espèces", "bi-cash-stack", "primary"),
+    ("depot_cheque", "Dépôt de chèque", "bi-journal-plus", "primary"),
+    ("carte", "Carte bancaire", "bi-credit-card", "secondary"),
     ("cheque", "Chèque", "bi-journal-check", "warning"),
     ("prelevement", "Prélèvement", "bi-arrow-repeat", "primary"),
-    ("virement", "Virement", "bi-arrow-left-right", "info"),
-    ("carte", "Carte bancaire", "bi-credit-card", "secondary"),
     ("especes", "Espèces", "bi-cash-coin", "success"),
 ]
 PAYMENT_METHOD_MAP = {code: (label, icon, color) for code, label, icon, color in PAYMENT_METHODS}
+PAYMENT_METHOD_MAP["depot"] = ("Dépôt", "bi-safe2", "primary")
 
 
 def normalize_payment_method(val: str | None) -> str:
@@ -855,6 +870,15 @@ def normalize_payment_method(val: str | None) -> str:
     aliases = {
         "chèque": "cheque",
         "prélèvement": "prelevement",
+        "dépôt": "depot",
+        "dépôt d'espèces": "depot_especes",
+        "depot d'especes": "depot_especes",
+        "dépôt espèces": "depot_especes",
+        "depot especes": "depot_especes",
+        "dépôt de chèque": "depot_cheque",
+        "depot de cheque": "depot_cheque",
+        "dépôt chèque": "depot_cheque",
+        "depot cheque": "depot_cheque",
         "cb": "carte",
         "carte bancaire": "carte",
         "espèces": "especes",
@@ -862,18 +886,31 @@ def normalize_payment_method(val: str | None) -> str:
     return aliases.get(raw, "")
 
 
-def infer_payment_method(payee: str = "", memo: str = "", source: str = "", is_transfer: int | bool = 0) -> str:
+def infer_payment_method(
+    payee: str = "",
+    memo: str = "",
+    source: str = "",
+    is_transfer: int | bool = 0,
+    amount: float | None = None,
+) -> str:
     if is_transfer or (source or "").strip().lower() == "transfer":
         return "virement"
     blob = f" {(payee or '').lower()} {(memo or '').lower()} "
-    if any(k in blob for k in ("chèque", "cheque", "remise de ch", "chq ")):
-        return "cheque"
+    is_income = amount is not None and float(amount) > 0
+    if "remise de ch" in blob or (("dépôt" in blob or "depot" in blob) and ("chèque" in blob or "cheque" in blob)):
+        return "depot_cheque"
+    if "dépôt" in blob or "depot" in blob:
+        return "depot_especes"
+    if "versement" in blob:
+        return "versement"
+    if any(k in blob for k in ("chèque", "cheque", "chq ")):
+        return "depot_cheque" if is_income else "cheque"
     if any(k in blob for k in ("prélèvement", "prelevement", "prélèvt", "prelevt", "prel ")):
         return "prelevement"
-    if any(k in blob for k in ("virement", "vir inst", " vir ", "wero", "versement")):
+    if any(k in blob for k in ("virement", "vir inst", " vir ", "wero")):
         return "virement"
     if any(k in blob for k in ("paiement par carte", "carte bancaire", " cb ", "sans contact")):
         return "carte"
     if any(k in blob for k in ("retrait", "espèces", "especes", " dab ")):
-        return "especes"
+        return "depot_especes" if is_income else "especes"
     return ""

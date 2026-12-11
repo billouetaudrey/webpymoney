@@ -1465,5 +1465,66 @@
   });
 </script>
 {% block scripts %}{% endblock %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const INCOME_OPTIONS = [
+    ["versement", "Versement"],
+    ["virement", "Virement"],
+    ["depot_especes", "Dépôt d'espèces"],
+    ["depot_cheque", "Dépôt de chèque"],
+  ];
+  const EXPENSE_OPTIONS = [
+    ["carte", "Carte bancaire"],
+    ["cheque", "Chèque"],
+    ["prelevement", "Prélèvement"],
+    ["virement", "Virement"],
+    ["especes", "Espèces"],
+  ];
+
+  function syncFormPaymentMethods(form) {
+    if (!form) return;
+    const signEl = form.querySelector('select[name="sign"]');
+    const pmEl = form.querySelector('select[name="payment_method"]');
+    if (!signEl || !pmEl) return;
+
+    const currentVal = pmEl.value;
+    const firstOpt = pmEl.options[0] ? [pmEl.options[0].value, pmEl.options[0].textContent] : ["", "Auto / Non précisé"];
+    const items = signEl.value === "income" ? INCOME_OPTIONS : EXPENSE_OPTIONS;
+
+    pmEl.innerHTML = "";
+    const defOpt = document.createElement("option");
+    defOpt.value = firstOpt[0];
+    defOpt.textContent = firstOpt[1];
+    pmEl.appendChild(defOpt);
+
+    items.forEach(([code, label]) => {
+      const opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = label;
+      pmEl.appendChild(opt);
+    });
+
+    if (currentVal && !Array.from(pmEl.options).some((o) => o.value === currentVal)) {
+      const legacyOpt = document.createElement("option");
+      legacyOpt.value = currentVal;
+      legacyOpt.textContent = currentVal;
+      pmEl.appendChild(legacyOpt);
+    }
+    pmEl.value = currentVal;
+  }
+
+  document.querySelectorAll("form").forEach((form) => {
+    const signEl = form.querySelector('select[name="sign"]');
+    if (signEl && form.querySelector('select[name="payment_method"]')) {
+      syncFormPaymentMethods(form);
+      signEl.addEventListener("change", () => syncFormPaymentMethods(form));
+    }
+  });
+
+  document.addEventListener("shown.bs.modal", (ev) => {
+    syncFormPaymentMethods(ev.target.querySelector("form"));
+  });
+});
+</script>
 </body>
 </html>
