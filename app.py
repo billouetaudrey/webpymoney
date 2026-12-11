@@ -190,6 +190,7 @@ def _load_transactions_df(
             t.date,
             t.payee,
             t.memo,
+            t.payment_method,
             t.amount,
             t.source,
             t.transfer_group_id,
