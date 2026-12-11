@@ -95,7 +95,7 @@
           </td>
           <td>
             <div class="fw-medium">{{ rule.payee }}</div>
-            {% if rule.memo %}<small class="text-body-secondary">{{ rule.memo }}</small>{% endif %}
+            {% if rule.payment_method and rule.payment_method in payment_method_map %}{% set pm_label, pm_icon, pm_color = payment_method_map[rule.payment_method] %}<span class="badge text-bg-{{ pm_color }} bg-opacity-75 me-1"><i class="bi {{ pm_icon }} me-1"></i>{{ pm_label }}</span>{% endif %}{% if rule.memo %}<small class="text-body-secondary">{{ rule.memo }}</small>{% endif %}
           </td>
           <td class="small">{{ rule.account_name }}</td>
           <td>
@@ -134,7 +134,7 @@
               data-account="{{ rule.account_id }}"
               data-category="{{ rule.category_id or '' }}"
               data-payee="{{ rule.payee }}"
-              data-memo="{{ rule.memo }}"
+              data-memo="{{ rule.memo }}" data-payment-method="{{ rule.payment_method or \'\' }}"
               data-sign="{% if rule.amount >= 0 %}income{% else %}expense{% endif %}"
               data-amount="{{ '%.2f'|format(rule.amount|abs) }}"
               data-frequency="{{ rule.frequency }}"
