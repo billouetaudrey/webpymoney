@@ -399,7 +399,7 @@
             <table class="table table-sm table-hover align-middle mb-0 small">
               <tbody>
                 {% for tx in item.recent_transactions %}
-                <tr>
+                <tr class="{% if not tx.is_reconciled %} tx-pending{% endif %}">
                   <td class="text-body-secondary tabular-nums" style="width:95px;">{{ tx.date | date_fr }}</td>
                   <td class="fw-medium">{{ tx.payee }}</td>
                   <td>
@@ -554,7 +554,7 @@
           </thead>
           <tbody>
             {% for tx in recent_transactions %}
-            <tr>
+            <tr class="{% if not tx.is_reconciled %} tx-pending{% endif %}">
               <td class="small text-body-secondary tabular-nums">{{ tx.date | date_fr }}</td>
               <td>
                 <div class="fw-medium">{{ tx.payee }}</div>

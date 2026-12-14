@@ -102,6 +102,20 @@
     }
   </style>
   {% block head_extra %}{% endblock %}
+<style>
+tr.tx-pending td, .tx-pending {
+  font-style: italic;
+  font-size: 0.85rem;
+  opacity: 0.78;
+}
+tr.tx-pending .badge, .tx-pending .badge {
+  font-style: normal;
+  font-size: 0.72rem;
+}
+tr.tx-pending:hover td, .tx-pending:hover {
+  opacity: 1;
+}
+</style>
 </head>
 <body>
 <div class="d-flex">

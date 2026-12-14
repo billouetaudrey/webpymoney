@@ -164,7 +164,7 @@
       </thead>
       <tbody>
         {% for tx in transactions %}
-        <tr data-tx-row-id="{{ tx.id }}" class="{% if tx.is_unseen %}table-primary border-start border-4 border-primary fw-bold{% endif %}">
+        <tr data-tx-row-id="{{ tx.id }}" class="{% if tx.is_unseen %}table-primary border-start border-4 border-primary fw-bold{% endif %}{% if not tx.is_reconciled %} tx-pending{% endif %}">
           <td>
             <input class="form-check-input tx-select-cb" type="checkbox"
               value="{{ tx.id }}"
@@ -302,7 +302,7 @@
       </thead>
       <tbody>
         {% for imp in recent_imports %}
-        <tr>
+        <tr class="{% if not imp.is_reconciled %} tx-pending{% endif %}">
           <td class="tabular-nums">{{ imp.imported_at[:16].replace('T', ' ') }}</td>
           <td class="fw-medium">{{ imp.filename }}</td>
           <td>{{ imp.account_name }}</td>
