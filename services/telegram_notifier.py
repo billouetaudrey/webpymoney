@@ -275,7 +275,7 @@ def build_sync_notification_text(
                 elif t.get("is_reconciled"):
                     rec_badge = " — ✅ <i>Rapprochée (R)</i>"
                 else:
-                    rec_badge = ""
+                    rec_badge = f" — ⏳ <i>(à venir le {d_fr})</i>" if d_fr else " — ⏳ <i>(à venir)</i>"
                 detail_lines.append(f"• {d_fr} | {payee} : <code>{amt_str}</code>{suffix}{rec_badge}")
             if len(added_txs) > max_items:
                 detail_lines.append(f"<i>+ {len(added_txs) - max_items} autre(s) opération(s)</i>")
