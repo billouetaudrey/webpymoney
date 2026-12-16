@@ -270,12 +270,12 @@ def build_sync_notification_text(
                 acc_name = html.escape(str(t.get("account_name") or ""))
                 suffix = f" ({acc_name})" if acc_name else ""
                 rec_payee = str(t.get("reconciled_payee") or "").strip()
-                if rec_payee:
-                    rec_badge = f" — ✅ <i>Rapprochée (R) : {html.escape(rec_payee[:36])}</i>"
-                elif t.get("is_reconciled"):
+                if t.get("is_reconciled"):
                     rec_badge = " — ✅ <i>Rapprochée (R)</i>"
                 else:
                     rec_badge = f" — ⏳ <i>(à venir le {d_fr})</i>" if d_fr else " — ⏳ <i>(à venir)</i>"
+                if rec_payee:
+                    rec_badge += f" • 🔄 <i>Mensualité : {html.escape(rec_payee[:36])}</i>"
                 detail_lines.append(f"• {d_fr} | {payee} : <code>{amt_str}</code>{suffix}{rec_badge}")
             if len(added_txs) > max_items:
                 detail_lines.append(f"<i>+ {len(added_txs) - max_items} autre(s) opération(s)</i>")
