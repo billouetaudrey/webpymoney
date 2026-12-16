@@ -181,17 +181,14 @@
               data-fitid="{{ tx.fitid or '' }}"
               data-amount="{{ tx.amount | eur(true) }}">
           </td>
-          <td class="tx-reconcile-cell" data-tx-id="{{ tx.id }}">
+          <td class="tx-reconcile-cell text-nowrap" data-tx-id="{{ tx.id }}" data-recurring-id="{{ tx.recurring_id or '' }}">
             {% if tx.is_reconciled %}
-              <button type="button"
-                class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-bold reconcile-badge-btn"
-                data-tx-id="{{ tx.id }}"
-                title="Opération rapprochée (cliquer pour annuler)">R</button>
+              <button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold reconcile-badge-btn" data-tx-id="{{ tx.id }}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>
             {% else %}
-              <button type="button"
-                class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn"
-                data-tx-id="{{ tx.id }}"
-                title="Rapprocher cette opération">Rapprocher</button>
+              <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="{{ tx.id }}" title="Rapprocher cette opération">Rapprocher</button>
+            {% endif %}
+            {% if tx.recurring_id %}
+              <span class="badge rounded-pill text-bg-info ms-1 tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>
             {% endif %}
           </td>
           <td class="text-nowrap small tabular-nums">{{ tx.date | date_fr }}</td>
@@ -820,31 +817,19 @@
     function setRowReconciledUI(txId, isReconciled, catInfo = null) {
       const cell = document.querySelector(`.tx-reconcile-cell[data-tx-id="${txId}"]`);
       if (cell) {
-        if (isReconciled) {
-          cell.innerHTML = `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-bold reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)">R</button>`;
-        } else {
-          cell.innerHTML = `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
-        }
-      }
-      const txRow = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
-      if (txRow) {
-        txRow.classList.toggle("tx-pending", !isReconciled);
         if (catInfo && Object.prototype.hasOwnProperty.call(catInfo, "recurring_id")) {
-          const oldBadge = txRow.querySelector(".tx-rec-badge");
-          if (catInfo.recurring_id && !oldBadge) {
-            const payeeDiv = txRow.children[4] ? txRow.children[4].querySelector("div") : null;
-            if (payeeDiv) {
-              const span = document.createElement("span");
-              span.className = "badge text-bg-info bg-opacity-75 me-1 tx-rec-badge";
-              span.title = "Opération liée à une mensualité";
-              span.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Mensualité';
-              payeeDiv.insertAdjacentElement("afterend", span);
-            }
-          } else if (!catInfo.recurring_id && oldBadge) {
-            oldBadge.remove();
-          }
+          cell.dataset.recurringId = catInfo.recurring_id ? String(catInfo.recurring_id) : "";
         }
+        const b = isReconciled
+          ? `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>`
+          : `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
+        const l = cell.dataset.recurringId
+          ? `<span class="badge rounded-pill text-bg-info ms-1 tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>`
+          : "";
+        cell.innerHTML = b + l;
       }
+      const r = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
+      if (r) r.classList.toggle("tx-pending", !isReconciled);
       if (catInfo && catInfo.category_name) {
         const row = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
         const catCell = row ? row.querySelector(".tx-cat-cell") : null;
