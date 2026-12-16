@@ -202,6 +202,9 @@
               {% set pm_label, pm_icon, pm_color = payment_method_map[tx.payment_method] %}
               <span class="badge text-bg-{{ pm_color }} bg-opacity-75 me-1"><i class="bi {{ pm_icon }} me-1"></i>{{ pm_label }}</span>
             {% endif %}
+            {% if tx.recurring_id %}
+              <span class="badge text-bg-info bg-opacity-75 me-1 tx-rec-badge" title="Opération liée à une mensualité"><i class="bi bi-arrow-repeat me-1"></i>Mensualité</span>
+            {% endif %}
             {% if tx.memo %}
               <small class="text-body-secondary d-inline-block">{{ tx.memo }}</small>
             {% endif %}
@@ -821,6 +824,25 @@
           cell.innerHTML = `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-bold reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)">R</button>`;
         } else {
           cell.innerHTML = `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
+        }
+      }
+      const txRow = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
+      if (txRow) {
+        txRow.classList.toggle("tx-pending", !isReconciled);
+        if (catInfo && Object.prototype.hasOwnProperty.call(catInfo, "recurring_id")) {
+          const oldBadge = txRow.querySelector(".tx-rec-badge");
+          if (catInfo.recurring_id && !oldBadge) {
+            const payeeDiv = txRow.children[4] ? txRow.children[4].querySelector("div") : null;
+            if (payeeDiv) {
+              const span = document.createElement("span");
+              span.className = "badge text-bg-info bg-opacity-75 me-1 tx-rec-badge";
+              span.title = "Opération liée à une mensualité";
+              span.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Mensualité';
+              payeeDiv.insertAdjacentElement("afterend", span);
+            }
+          } else if (!catInfo.recurring_id && oldBadge) {
+            oldBadge.remove();
+          }
         }
       }
       if (catInfo && catInfo.category_name) {
