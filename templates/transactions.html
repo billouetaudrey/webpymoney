@@ -181,14 +181,16 @@
               data-fitid="{{ tx.fitid or '' }}"
               data-amount="{{ tx.amount | eur(true) }}">
           </td>
-          <td class="tx-reconcile-cell text-nowrap" data-tx-id="{{ tx.id }}" data-recurring-id="{{ tx.recurring_id or '' }}">
+          <td class="tx-reconcile-cell text-nowrap" data-tx-id="{{ tx.id }}" data-recurring-id="{% if tx.recurring_id %}{{ tx.recurring_id }}{% endif %}">
             {% if tx.is_reconciled %}
-              <button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold reconcile-badge-btn" data-tx-id="{{ tx.id }}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>
+              <button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold fst-normal reconcile-badge-btn" data-tx-id="{{ tx.id }}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>
             {% else %}
-              <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="{{ tx.id }}" title="Rapprocher cette opération">Rapprocher</button>
+              <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 fst-normal reconcile-open-btn" data-tx-id="{{ tx.id }}" title="Rapprocher cette opération">Rapprocher</button>
             {% endif %}
             {% if tx.recurring_id %}
-              <span class="badge rounded-pill text-bg-info ms-1 tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>
+              <span class="badge rounded-pill text-bg-info ms-1 fst-normal tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>
+            {% else %}
+              <button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="{{ tx.id }}" title="Lier à une mensualité connue"><i class="bi bi-link-45deg me-1"></i>Lier</button>
             {% endif %}
           </td>
           <td class="text-nowrap small tabular-nums">{{ tx.date | date_fr }}</td>
@@ -817,15 +819,9 @@
     function setRowReconciledUI(txId, isReconciled, catInfo = null) {
       const cell = document.querySelector(`.tx-reconcile-cell[data-tx-id="${txId}"]`);
       if (cell) {
-        if (catInfo && Object.prototype.hasOwnProperty.call(catInfo, "recurring_id")) {
-          cell.dataset.recurringId = catInfo.recurring_id ? String(catInfo.recurring_id) : "";
-        }
-        const b = isReconciled
-          ? `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>`
-          : `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
-        const l = cell.dataset.recurringId
-          ? `<span class="badge rounded-pill text-bg-info ms-1 tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>`
-          : "";
+        if (catInfo && Object.prototype.hasOwnProperty.call(catInfo, "recurring_id")) cell.dataset.recurringId = catInfo.recurring_id ? String(catInfo.recurring_id) : "";
+        const b = isReconciled ? `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold fst-normal reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>` : `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 fst-normal reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
+        const l = cell.dataset.recurringId ? `<span class="badge rounded-pill text-bg-info ms-1 fst-normal tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>` : `<button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="${txId}" title="Lier à une mensualité connue"><i class="bi bi-link-45deg me-1"></i>Lier</button>`;
         cell.innerHTML = b + l;
       }
       const r = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
@@ -907,7 +903,7 @@
         return;
       }
 
-      const openBtn = ev.target.closest(".reconcile-open-btn");
+      const openBtn = ev.target.closest(".reconcile-open-btn, .reconcile-link-btn");
       if (openBtn && modalRecEl) {
         const txId = openBtn.dataset.txId;
         activeRecTxId = txId;
@@ -958,6 +954,13 @@
           recNewFreqEl.dataset.sourceDate = tx.date;
           recNewNextDateEl.value = ns.next_date;
 
+          const isLinkMode = openBtn.classList.contains("reconcile-link-btn");
+          if (recExistingControls) {
+            ["border", "border-info", "rounded-2", "p-2", "bg-info-subtle"].forEach(c => recExistingControls.classList.toggle(c, isLinkMode));
+          }
+          if (isLinkMode) {
+            modalRecEl.addEventListener("shown.bs.modal", () => { if (recExistingSelect && recExistingControls && !recExistingControls.classList.contains("d-none")) recExistingSelect.focus(); }, { once: true });
+          }
           bootstrap.Modal.getOrCreateInstance(modalRecEl).show();
         } catch (err) {
           console.error(err);
