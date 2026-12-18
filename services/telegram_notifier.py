@@ -6,7 +6,7 @@ import html
 import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import requests
@@ -241,6 +241,63 @@ def build_sync_notification_text(
         if len(accounts) > 1:
             total_bal = sum(float(a["current_balance"]) for a in accounts)
             lines.append(f"💰 <b>Total :</b> <code>{html.escape(_fmt_eur_tg(total_bal, signed=True))}</code>")
+
+        # Soldes à venir (opérations en base avec date > aujourd'hui).
+        # Pour ne compter que les opérations bancaires en attente (PDNG/Woob),
+        # ajoute : AND fitid LIKE 'pending_%' dans le WHERE ci-dessous.
+        today_iso = date.today().isoformat()
+        acc_ids = [int(a["id"]) for a in accounts]
+        placeholders = ",".join("?" for _ in acc_ids)
+        up_rows = conn.execute(
+            f"""
+            SELECT
+                account_id,
+                COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0.0 END), 0.0),
+                COALESCE(SUM(CASE WHEN amount < 0 THEN amount ELSE 0.0 END), 0.0)
+            FROM transactions
+            WHERE account_id IN ({placeholders})
+              AND date > ?
+            GROUP BY account_id
+            """,
+            (*acc_ids, today_iso),
+        ).fetchall()
+        upcoming_by_acc = {
+            int(r[0]): (round(float(r[1]), 2), round(float(r[2]), 2))
+            for r in up_rows
+        }
+
+        upcoming_lines: list[str] = []
+        total_up_cred = 0.0
+        total_up_deb = 0.0
+        for acc in accounts:
+            up_cred, up_deb = upcoming_by_acc.get(int(acc["id"]), (0.0, 0.0))
+            if up_cred < 0.005 and up_deb > -0.005:
+                continue
+            total_up_cred += up_cred
+            total_up_deb += up_deb
+            up_bal = float(acc["current_balance"]) + up_cred + up_deb
+            up_bal_str = _fmt_eur_tg(up_bal, signed=True)
+            upcoming_lines.append(
+                f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
+            )
+            if up_cred >= 0.005:
+                upcoming_lines.append(
+                    f"  ➕ Crédits à venir : <code>{html.escape(_fmt_eur_tg(up_cred, signed=True))}</code>"
+                )
+            if up_deb <= -0.005:
+                upcoming_lines.append(
+                    f"  ➖ Débits à venir : <code>{html.escape(_fmt_eur_tg(up_deb, signed=True))}</code>"
+                )
+
+        if upcoming_lines:
+            lines.append("")
+            lines.append("🔮 <b>Soldes à venir :</b>")
+            lines.extend(upcoming_lines)
+            if len(accounts) > 1:
+                total_up_bal = sum(float(a["current_balance"]) for a in accounts) + total_up_cred + total_up_deb
+                lines.append(
+                    f"💰 <b>Total à venir :</b> <code>{html.escape(_fmt_eur_tg(total_up_bal, signed=True))}</code>"
+                )
 
     if dsp2_warnings:
         lines.append("")
