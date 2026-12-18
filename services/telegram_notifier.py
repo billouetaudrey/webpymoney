@@ -315,13 +315,13 @@ def build_sync_notification_text(
             net = credits - debits
             stat_parts: list[str] = []
             if credits > 0:
-                stat_parts.append(f"➕ <code>{html.escape(_fmt_eur_tg(credits, signed=True))}</code>")
+                stat_parts.append(f"➕\u00a0<code>{html.escape(_fmt_eur_tg(credits, signed=True))}</code>")
             if debits > 0:
-                stat_parts.append(f"➖ <code>{html.escape(_fmt_eur_tg(-debits, signed=True))}</code>")
-            if credits > 0 and debits > 0:
-                stat_parts.append(f"📊 <code>{html.escape(_fmt_eur_tg(net, signed=True))}</code>")
+                stat_parts.append(f"➖\u00a0<code>{html.escape(_fmt_eur_tg(-debits, signed=True))}</code>")
             if stat_parts:
                 lines.append("  ·  ".join(stat_parts))
+            if credits > 0 and debits > 0:
+                lines.append(f"📊\u00a0Net : <code>{html.escape(_fmt_eur_tg(net, signed=True))}</code>")
 
             distinct_acc_names = {
                 str(t.get("account_name") or "").strip()
