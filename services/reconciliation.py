@@ -15,7 +15,7 @@ from database import (
     is_transfer_category,
     match_category_by_text,
 )
-from services.scheduler import advance_due_date, parse_iso_date
+from services.scheduler import advance_due_date, parse_iso_date, previous_due_date
 
 
 @dataclass
@@ -103,17 +103,7 @@ def rewind_recurring_rule_if_last(
     due_dt = parse_iso_date(rule["next_due_date"])
     freq = rule["frequency"]
     anchor = rule["day_of_month"] or parse_iso_date(rule["start_date"]).day
-    if freq == "weekly":
-        prev_due = due_dt - timedelta(days=7)
-    elif freq == "biweekly":
-        prev_due = due_dt - timedelta(days=14)
-    else:
-        months_back = {"monthly": 1, "quarterly": 3, "yearly": 12, "biennial": 24}.get(freq, 1)
-        total_m = (due_dt.year * 12 + (due_dt.month - 1)) - months_back
-        y = total_m // 12
-        m = (total_m % 12) + 1
-        d = min(anchor, calendar.monthrange(y, m)[1])
-        prev_due = date(y, m, d)
+    prev_due = previous_due_date(due_dt, freq, anchor)
 
     prev_tx = conn.execute(
         """

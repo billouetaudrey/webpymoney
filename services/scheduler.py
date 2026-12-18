@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import re
 import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -13,12 +14,130 @@ FREQUENCY_LABELS: dict[str, str] = {
     "weekly": "Hebdomadaire",
     "biweekly": "Bimensuel (14 j)",
     "monthly": "Mensuel",
+    "bimonthly": "Bimestriel (2 mois)",
     "quarterly": "Trimestriel",
+    "fourmonthly": "Quadrimestriel (4 mois)",
+    "semiannual": "Semestriel (6 mois)",
     "yearly": "Annuel",
     "biennial": "Tous les 2 ans",
 }
 
 MAX_CATCHUP_OCCURRENCES = 120
+
+
+_PRESET_TO_SPEC: dict[str, tuple[int, str]] = {
+    "daily": (1, "day"),
+    "weekly": (1, "week"),
+    "biweekly": (2, "week"),
+    "monthly": (1, "month"),
+    "bimonthly": (2, "month"),
+    "quarterly": (3, "month"),
+    "fourmonthly": (4, "month"),
+    "semiannual": (6, "month"),
+    "yearly": (1, "year"),
+    "biennial": (2, "year"),
+}
+
+_SPEC_TO_PRESET: dict[tuple[int, str], str] = {
+    (1, "week"): "weekly",
+    (2, "week"): "biweekly",
+    (1, "month"): "monthly",
+    (2, "month"): "bimonthly",
+    (3, "month"): "quarterly",
+    (4, "month"): "fourmonthly",
+    (6, "month"): "semiannual",
+    (1, "year"): "yearly",
+    (2, "year"): "biennial",
+}
+
+_UNIT_ALIASES: dict[str, str] = {
+    "day": "day", "days": "day", "d": "day", "j": "day", "jour": "day", "jours": "day",
+    "week": "week", "weeks": "week", "w": "week", "s": "week", "sem": "week", "semaine": "week", "semaines": "week",
+    "month": "month", "months": "month", "m": "month", "mois": "month",
+    "year": "year", "years": "year", "y": "year", "a": "year", "an": "year", "ans": "year",
+    "annee": "year", "annees": "year", "année": "year", "années": "year",
+}
+
+_CUSTOM_FREQ_RE = re.compile(r"^every:([1-9]\d{0,3}):(day|week|month|year)$")
+
+
+def parse_frequency_spec(frequency: str) -> tuple[int, str]:
+    """Return (interval, unit) with unit in (day, week, month, year)."""
+    code = (frequency or "").strip()
+    if code in _PRESET_TO_SPEC:
+        return _PRESET_TO_SPEC[code]
+    m = _CUSTOM_FREQ_RE.match(code)
+    if m:
+        return int(m.group(1)), m.group(2)
+    raise ValueError(f"Fréquence inconnue : {frequency}")
+
+
+def is_valid_frequency(frequency: str) -> bool:
+    """Return True if frequency is a supported preset or every:N:unit code."""
+    try:
+        parse_frequency_spec(frequency)
+        return True
+    except ValueError:
+        return False
+
+
+def encode_frequency_spec(interval: int | str, unit: str) -> str:
+    """Normalize a free (interval, unit) pair into a canonical frequency code."""
+    try:
+        n = int(str(interval).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Intervalle invalide : {interval}") from exc
+    if n < 1 or n > 9999:
+        raise ValueError(f"Intervalle hors limites (1-9999) : {n}")
+    norm_unit = _UNIT_ALIASES.get((unit or "").strip().lower(), "")
+    if not norm_unit:
+        raise ValueError(f"Unité invalide : {unit}")
+    return _SPEC_TO_PRESET.get((n, norm_unit), f"every:{n}:{norm_unit}")
+
+
+def format_frequency_label(frequency: str) -> str:
+    """Return a readable French label for preset or custom every:N:unit frequencies."""
+    code = (frequency or "").strip()
+    if code in FREQUENCY_LABELS:
+        return FREQUENCY_LABELS[code]
+    try:
+        n, unit = parse_frequency_spec(code)
+    except ValueError:
+        return code
+    if unit == "day":
+        return "Quotidien" if n == 1 else f"Tous les {n} jours"
+    if unit == "week":
+        return "Hebdomadaire" if n == 1 else f"Toutes les {n} semaines"
+    if unit == "month":
+        return "Mensuel" if n == 1 else f"Tous les {n} mois"
+    return "Annuel" if n == 1 else f"Tous les {n} ans"
+
+
+def monthly_equivalent_factor(frequency: str) -> float:
+    """Convert a recurring amount into its monthly equivalent."""
+    try:
+        n, unit = parse_frequency_spec(frequency)
+    except ValueError:
+        return 1.0
+    if unit == "day":
+        return (365.25 / 12.0) / n
+    if unit == "week":
+        return (52.0 / 12.0) / n
+    if unit == "month":
+        return 1.0 / n
+    return 1.0 / (12.0 * n)
+
+
+def previous_due_date(current: date, frequency: str, anchor_day: int | None = None) -> date:
+    """Compute the previous due date given a frequency and optional monthly anchor day."""
+    n, unit = parse_frequency_spec(frequency)
+    if unit == "day":
+        return current - timedelta(days=n)
+    if unit == "week":
+        return current - timedelta(days=7 * n)
+    if unit == "month":
+        return _add_months(current, -n, anchor_day)
+    return _add_months(current, -12 * n, anchor_day)
 
 
 def parse_iso_date(value: str | date) -> date:
@@ -41,20 +160,15 @@ def _add_months(base: date, months: int, anchor_day: int | None = None) -> date:
 
 
 def advance_due_date(current: date, frequency: str, anchor_day: int | None = None) -> date:
-    """Compute the next due date given a frequency and optional monthly anchor day."""
-    if frequency == "weekly":
-        return current + timedelta(days=7)
-    if frequency == "biweekly":
-        return current + timedelta(days=14)
-    if frequency == "monthly":
-        return _add_months(current, 1, anchor_day)
-    if frequency == "quarterly":
-        return _add_months(current, 3, anchor_day)
-    if frequency == "yearly":
-        return _add_months(current, 12, anchor_day)
-    if frequency == "biennial":
-        return _add_months(current, 24, anchor_day)
-    raise ValueError(f"Fréquence inconnue : {frequency}")
+    """Compute the next due date given a preset or every:N:unit frequency."""
+    n, unit = parse_frequency_spec(frequency)
+    if unit == "day":
+        return current + timedelta(days=n)
+    if unit == "week":
+        return current + timedelta(days=7 * n)
+    if unit == "month":
+        return _add_months(current, n, anchor_day)
+    return _add_months(current, 12 * n, anchor_day)
 
 
 def process_due_recurring(
@@ -98,7 +212,7 @@ def process_due_recurring(
             due_str = due.isoformat()
             resolved_memo = (
                 rule["memo"]
-                or f"Mensualité ({FREQUENCY_LABELS.get(rule['frequency'], rule['frequency'])})"
+                or f"Mensualité ({format_frequency_label(rule['frequency'])})"
             )
             rec_transfer_group = rule["transfer_group_id"] if "transfer_group_id" in rule.keys() else None
             if rec_transfer_group:
@@ -219,7 +333,7 @@ def get_upcoming_occurrences(
                         "memo": rule["memo"],
                         "amount": round(float(rule["amount"]), 2),
                         "frequency": rule["frequency"],
-                        "frequency_label": FREQUENCY_LABELS.get(rule["frequency"], rule["frequency"]),
+                        "frequency_label": format_frequency_label(rule["frequency"]),
                         "auto_create": bool(rule["auto_create"]),
                     }
                 )

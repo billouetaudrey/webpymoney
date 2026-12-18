@@ -103,11 +103,12 @@
               <i class="bi {{ rule.category_icon }} me-1"></i>{{ rule.category_name }}
             </span>
           </td>
-          <td class="small">{{ frequency_labels.get(rule.frequency, rule.frequency) }}</td{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}>
+          <td class="small">{{ format_frequency_label(rule.frequency) }}</td>
           <td class="small tabular-nums">
             <span class="{% if rule.is_active and rule.next_due_date <= today_iso %}text-warning fw-bold{% endif %}">
               {{ rule.next_due_date | date_fr }}
             </span>
+            {% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}
           </td>
           <td class="text-end fw-semibold tabular-nums {% if rule.amount >= 0 %}text-success{% else %}text-danger{% endif %}">
             {{ rule.amount | eur(true) }}
@@ -118,7 +119,7 @@
                 <i class="bi bi-play-fill"></i>
               </button>
             </form>
-            <form method="post" action="{{ url_for('skip_recurring', rec_id=rule.id) }}" class="d-inline" title="Ignorer uniquement la prochaine échéance (p{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}asser à la suivante)" onsubmit="return confirm('Ignorer l'échéance du {{ rule.next_due_date | date_fr }} pour « {{ rule.payee }} » et passer à la suivante ?');">
+            <form method="post" action="{{ url_for('skip_recurring', rec_id=rule.id) }}" class="d-inline" title="Ignorer uniquement la prochaine échéance (passer à la suivante)" onsubmit="return confirm('Ignorer l\'échéance du {{ rule.next_due_date | date_fr }} pour « {{ rule.payee }} » et passer à la suivante ?');">
               <button type="submit" class="btn btn-sm btn-outline-warning" {% if not rule.is_active %}disabled{% endif %}>
                 <i class="bi bi-skip-forward-fill"></i>
               </button>
@@ -138,7 +139,7 @@
               data-sign="{% if rule.amount >= 0 %}income{% else %}expense{% endif %}"
               data-amount="{{ '%.2f'|format(rule.amount|abs) }}"
               data-frequency="{{ rule.frequency }}"
-              data-nextdue="{{ rule.next_due_date }}{% if rule.is_active and rule.next_due_date and rule.next_due_date < today_iso %}<span class="badge text-bg-danger ms-1" title="Échéance dépassée"><i class="bi bi-exclamation-triangle-fill me-1"></i>En retard</span>{% endif %}"
+              data-nextdue="{{ rule.next_due_date }}"
               data-enddate="{{ rule.end_date or '' }}"
               data-auto="{{ rule.auto_create }}"
               title="Modifier">
@@ -246,12 +247,8 @@
           </select>
         </div>
         <div class="col-md-4">
-          <label class="form-label">Fréquence *</label>
-          <select name="frequency" class="form-select">
-            {% for key, label in frequency_labels.items() %}
-              <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
-            {% endfor %}
-          </select>
+          <label class="form-label">Fréquence (tous les…) *</label>
+          <div class="input-group" data-freq-picker="addRecFreq"><input type="number" id="addRecFreqInterval" name="frequency_interval" class="form-control" min="1" max="9999" step="1" value="1" style="max-width: 78px;" inputmode="numeric" required><select id="addRecFreqUnit" name="frequency_unit" class="form-select"><option value="day">jour(s)</option><option value="week">semaine(s)</option><option value="month" selected>mois</option><option value="year">année(s)</option></select><input type="hidden" name="frequency" id="addRecFreq" value="monthly"></div>
         </div>
         <div class="col-md-4">
           <label class="form-label">Première échéance *</label>
@@ -331,12 +328,8 @@
           </select>
         </div>
         <div class="col-md-4">
-          <label class="form-label">Fréquence *</label>
-          <select name="frequency" id="editRecFreq" class="form-select">
-            {% for key, label in frequency_labels.items() %}
-              <option value="{{ key }}">{{ label }}</option>
-            {% endfor %}
-          </select>
+          <label class="form-label">Fréquence (tous les…) *</label>
+          <div class="input-group" data-freq-picker="editRecFreq"><input type="number" id="editRecFreqInterval" name="frequency_interval" class="form-control" min="1" max="9999" step="1" value="1" style="max-width: 78px;" inputmode="numeric" required><select id="editRecFreqUnit" name="frequency_unit" class="form-select"><option value="day">jour(s)</option><option value="week">semaine(s)</option><option value="month" selected>mois</option><option value="year">année(s)</option></select><input type="hidden" name="frequency" id="editRecFreq" value="monthly"></div>
         </div>
         <div class="col-md-4">
           <label class="form-label">Prochaine échéance *</label>
@@ -455,7 +448,7 @@
         document.getElementById("editRecPayee").value = d.payee;
         document.getElementById("editRecAccount").value = d.account;
         document.getElementById("editRecCategory").value = d.category || "";
-        document.getElementById("editRecFreq").value = d.frequency;
+        if (window.setPyMoneyFreq) window.setPyMoneyFreq("editRecFreq", d.frequency); else document.getElementById("editRecFreq").value = d.frequency;
         document.getElementById("editRecNextDue").value = d.nextdue;
         document.getElementById("editRecEndDate").value = d.enddate || "";
         document.getElementById("editRecMemo").value = d.memo || "";

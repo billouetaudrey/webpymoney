@@ -114,7 +114,7 @@ def init_db(db_path: str | None = None) -> None:
                 memo TEXT NOT NULL DEFAULT '',
                 amount REAL NOT NULL,
                 frequency TEXT NOT NULL DEFAULT 'monthly'
-                    CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'biennial')),
+                    CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'bimonthly', 'quarterly', 'fourmonthly', 'semiannual', 'yearly', 'biennial') OR frequency GLOB 'every:[1-9]*:*'),
                 day_of_month INTEGER,
                 start_date TEXT NOT NULL,
                 end_date TEXT,
@@ -406,7 +406,7 @@ def init_db(db_path: str | None = None) -> None:
                     memo TEXT NOT NULL DEFAULT '',
                     amount REAL NOT NULL,
                     frequency TEXT NOT NULL DEFAULT 'monthly'
-                        CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'biennial')),
+                        CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'bimonthly', 'quarterly', 'fourmonthly', 'semiannual', 'yearly', 'biennial') OR frequency GLOB 'every:[1-9]*:*'),
                     day_of_month INTEGER,
                     start_date TEXT NOT NULL,
                     end_date TEXT,
@@ -434,6 +434,108 @@ def init_db(db_path: str | None = None) -> None:
                 """
             )
             conn.execute("PRAGMA foreign_keys = ON;")
+
+        rec_ddl2 = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_transactions'"
+        ).fetchone()
+        if rec_ddl2 and rec_ddl2["sql"] and "semiannual" not in rec_ddl2["sql"]:
+            import re as _re
+            old_sql = rec_ddl2["sql"]
+            new_sql = _re.sub(
+                r"CREATE TABLE\s+(?:IF NOT EXISTS\s+)?[\"`']?recurring_transactions[\"`']?",
+                "CREATE TABLE recurring_transactions_new",
+                old_sql, count=1, flags=_re.IGNORECASE,
+            )
+            new_sql = _re.sub(
+                r"CHECK\s*\(\s*frequency\s+IN\s*\([^)]+\)\s*\)",
+                "CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'bimonthly', 'quarterly', 'fourmonthly', 'semiannual', 'yearly', 'biennial') OR frequency GLOB 'every:[1-9]*:*')",
+                new_sql, count=1, flags=_re.IGNORECASE,
+            )
+            if "semiannual" in new_sql and "recurring_transactions_new" in new_sql:
+                cols = [r["name"] for r in conn.execute("PRAGMA table_info(recurring_transactions)").fetchall()]
+                cols_sql = ", ".join(f'"{c}"' for c in cols)
+                idx_sqls = [
+                    r["sql"] for r in conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'recurring_transactions' AND sql IS NOT NULL"
+                    ).fetchall()
+                ]
+                idx_block = "\n".join(x.rstrip(";") + ";" for x in idx_sqls)
+                dep_objs = conn.execute(
+                    "SELECT type, name, sql FROM sqlite_master "
+                    "WHERE type IN ('view', 'trigger') AND sql IS NOT NULL "
+                    "AND (tbl_name = 'recurring_transactions' OR lower(sql) LIKE '%recurring_transactions%') "
+                    "ORDER BY CASE type WHEN 'trigger' THEN 0 ELSE 1 END"
+                ).fetchall()
+                drop_dep_block = "\n".join(
+                    f'DROP {r["type"].upper()} IF EXISTS "' + r["name"].replace('"', '""') + '";'
+                    for r in dep_objs
+                )
+                recreate_dep_block = "\n".join(
+                    r["sql"].rstrip(";") + ";" for r in reversed(dep_objs)
+                )
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                try:
+                    conn.executescript(
+                        f"BEGIN;\n{drop_dep_block}\n{new_sql.rstrip(';')};\n"
+                        f"INSERT INTO recurring_transactions_new ({cols_sql}) SELECT {cols_sql} FROM recurring_transactions;\n"
+                        "DROP TABLE recurring_transactions;\n"
+                        "ALTER TABLE recurring_transactions_new RENAME TO recurring_transactions;\n"
+                        f"{idx_block}\n{recreate_dep_block}\nCOMMIT;"
+                    )
+                finally:
+                    conn.execute("PRAGMA foreign_keys = ON;")
+
+        rec_ddl3 = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_transactions'"
+        ).fetchone()
+        if rec_ddl3 and rec_ddl3["sql"] and "every:[1-9]*:*" not in rec_ddl3["sql"]:
+            import re as _re
+            old_sql = rec_ddl3["sql"]
+            new_sql = _re.sub(
+                r"CREATE TABLE\s+(?:IF NOT EXISTS\s+)?[\"`']?recurring_transactions[\"`']?",
+                "CREATE TABLE recurring_transactions_new",
+                old_sql, count=1, flags=_re.IGNORECASE,
+            )
+            new_sql = _re.sub(
+                r"CHECK\s*\(\s*frequency\s+IN\s*\([^)]+\)(?:\s+OR\s+[^)]+)?\s*\)",
+                "CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'bimonthly', 'quarterly', 'fourmonthly', 'semiannual', 'yearly', 'biennial') OR frequency GLOB 'every:[1-9]*:*')",
+                new_sql, count=1, flags=_re.IGNORECASE,
+            )
+            if "every:[1-9]*:*" in new_sql and "recurring_transactions_new" in new_sql:
+                cols = [r["name"] for r in conn.execute("PRAGMA table_info(recurring_transactions)").fetchall()]
+                cols_sql = ", ".join(f'"{c}"' for c in cols)
+                idx_sqls = [
+                    r["sql"] for r in conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'recurring_transactions' AND sql IS NOT NULL"
+                    ).fetchall()
+                ]
+                idx_block = "\n".join(x.rstrip(";") + ";" for x in idx_sqls)
+                dep_objs = conn.execute(
+                    "SELECT type, name, sql FROM sqlite_master "
+                    "WHERE type IN ('view', 'trigger') AND sql IS NOT NULL "
+                    "AND (tbl_name = 'recurring_transactions' OR lower(sql) LIKE '%recurring_transactions%') "
+                    "ORDER BY CASE type WHEN 'trigger' THEN 0 ELSE 1 END"
+                ).fetchall()
+                drop_dep_block = "\n".join(
+                    f'DROP {r["type"].upper()} IF EXISTS "' + r["name"].replace('"', '""') + '";'
+                    for r in dep_objs
+                )
+                recreate_dep_block = "\n".join(
+                    r["sql"].rstrip(";") + ";" for r in reversed(dep_objs)
+                )
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                try:
+                    conn.executescript(
+                        f"BEGIN;\n{drop_dep_block}\n{new_sql.rstrip(';')};\n"
+                        f"INSERT INTO recurring_transactions_new ({cols_sql}) SELECT {cols_sql} FROM recurring_transactions;\n"
+                        "DROP TABLE recurring_transactions;\n"
+                        "ALTER TABLE recurring_transactions_new RENAME TO recurring_transactions;\n"
+                        f"{idx_block}\n{recreate_dep_block}\nCOMMIT;"
+                    )
+                finally:
+                    conn.execute("PRAGMA foreign_keys = ON;")
 
         tx_ddl_row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'"

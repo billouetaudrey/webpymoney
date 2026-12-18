@@ -54,8 +54,7 @@ from services.scheduler import (
     advance_due_date,
     get_upcoming_occurrences,
     parse_iso_date,
-    process_due_recurring,
-)
+    process_due_recurring, encode_frequency_spec, format_frequency_label, is_valid_frequency, monthly_equivalent_factor, parse_frequency_spec)
 from services import enablebanking_sync, woob_sync
 from services.backup_manager import (
     create_backup,
@@ -126,6 +125,9 @@ MONTHLY_EQUIVALENT_FACTORS = {
     "monthly": 1.0,
     "quarterly": 1.0 / 3.0,
     "yearly": 1.0 / 12.0,
+    "bimonthly": 1.0 / 2.0,
+    "fourmonthly": 1.0 / 4.0,
+    "semiannual": 1.0 / 6.0,
     "biennial": 1.0 / 24.0,
 }
 
@@ -943,6 +945,9 @@ _MONTHLY_FACTOR_BY_FREQ: dict[str, float] = {
     "monthly": 1.0,
     "quarterly": 1.0 / 3.0,
     "yearly": 1.0 / 12.0,
+    "bimonthly": 1.0 / 2.0,
+    "fourmonthly": 1.0 / 4.0,
+    "semiannual": 1.0 / 6.0,
     "biennial": 1.0 / 24.0,
 }
 
@@ -1055,7 +1060,7 @@ def compute_account_savings_capacity(
         cat_name_low = (rule["cat_name"] or "").lower()
         if rule["cat_type"] == "transfer" or "virement" in cat_name_low or "transfert" in cat_name_low:
             continue
-        factor = _MONTHLY_FACTOR_BY_FREQ.get(rule["frequency"], 1.0)
+        factor = monthly_equivalent_factor(rule["frequency"])
         monthly_amt = float(rule["amount"]) * factor
         if monthly_amt >= 0:
             struct_income += monthly_amt
@@ -1209,6 +1214,8 @@ def create_app(db_path: str | None = None) -> Flask:
             "nav_years": [today.year - 2, today.year - 1, today.year, today.year + 1],
             "account_type_labels": ACCOUNT_TYPE_LABELS,
             "frequency_labels": FREQUENCY_LABELS,
+            "format_frequency_label": format_frequency_label,
+            "parse_frequency_spec": parse_frequency_spec,
             "french_months": FRENCH_MONTHS,
             "woob_has_linked": bool(linked_accounts),
             "woob_needs_renewal": woob_needs_renewal,
@@ -2394,6 +2401,20 @@ def create_app(db_path: str | None = None) -> Flask:
         flash(f"Opération « {payee} » enregistrée.", "success")
         return _safe_redirect("transactions")
 
+    def _read_frequency(source: Any, default: str = "monthly") -> str:
+        if hasattr(source, "get"):
+            raw_int = str(source.get("frequency_interval") or "").strip()
+            raw_unit = str(source.get("frequency_unit") or "").strip()
+            if raw_int or raw_unit:
+                if not raw_int or not raw_unit:
+                    return "__invalid__"
+                try:
+                    return encode_frequency_spec(raw_int, raw_unit)
+                except ValueError:
+                    return "__invalid__"
+            return str(source.get("frequency") or default).strip() or default
+        return default
+
     def _create_recurring_transfer_pair(
         conn: sqlite3.Connection,
         *,
@@ -2546,8 +2567,8 @@ def create_app(db_path: str | None = None) -> Flask:
             cat_id = int(cat_row["id"]) if cat_row else None
 
             if is_recurring:
-                frequency = (request.form.get("frequency") or "monthly").strip()
-                if frequency not in FREQUENCY_LABELS:
+                frequency = _read_frequency(request.form)
+                if not is_valid_frequency(frequency):
                     flash("Fréquence invalide pour le virement régulier.", "danger")
                     return _safe_redirect("recurring")
                 end_date_str = (request.form.get("end_date") or "").strip() or None
@@ -2578,7 +2599,7 @@ def create_app(db_path: str | None = None) -> Flask:
                     peer_tx_id=peer_tx_id,
                 )
 
-                freq_label = FREQUENCY_LABELS.get(frequency, frequency).lower()
+                freq_label = format_frequency_label(frequency).lower()
                 flash(
                     f"Virement régulier de {amount:.2f} € programmé ({src['name']} → {dst['name']}, {freq_label}).",
                     "success",
@@ -2619,13 +2640,13 @@ def create_app(db_path: str | None = None) -> Flask:
             memo = (request.form.get("memo") if "memo" in request.form else tx["memo"] or "").strip()
             tx_sign = request.form.get("tx_sign") or ("income" if float(tx["amount"]) >= 0 else "expense")
             raw_amount = abs(_safe_float(request.form.get("amount"), abs(float(tx["amount"]))))
-            frequency = (request.form.get("frequency") or "monthly").strip()
+            frequency = _read_frequency(request.form)
             start_date_str = (request.form.get("start_date") or "").strip()
             end_date_str = (request.form.get("end_date") or "").strip() or None
             auto_create = 1 if request.form.get("auto_create") else 0
             link_source_tx = bool(request.form.get("link_source_tx"))
 
-            if raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+            if raw_amount <= 0 or not is_valid_frequency(frequency):
                 flash("Veuillez renseigner un montant positif et une fréquence valide.", "danger")
                 return _safe_redirect("transactions")
 
@@ -2671,7 +2692,7 @@ def create_app(db_path: str | None = None) -> Flask:
                     source_tx_id=tx_id,
                     peer_tx_id=peer_tx_id,
                 )
-                freq_label = FREQUENCY_LABELS.get(frequency, frequency).lower()
+                freq_label = format_frequency_label(frequency).lower()
                 flash(
                     f"Virement régulier de {raw_amount:.2f} € programmé ({src['name']} → {dst['name']}, {freq_label}, prochaine échéance le {next_due_dt.strftime('%d/%m/%Y')}).",
                     "success",
@@ -2872,7 +2893,7 @@ def create_app(db_path: str | None = None) -> Flask:
                         "payee": rule["payee"],
                         "amount": round(float(rule["amount"]), 2),
                         "frequency": rule["frequency"],
-                        "frequency_label": FREQUENCY_LABELS.get(rule["frequency"], rule["frequency"]),
+                        "frequency_label": format_frequency_label(rule["frequency"]),
                         "next_due_date": rule["next_due_date"],
                         "next_due_date_fr": format_date_fr(rule["next_due_date"]),
                         "score": score,
@@ -3001,7 +3022,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 frequency = str(payload.get("frequency") or "monthly").strip()
                 next_date_str = str(payload.get("next_date") or "").strip()
 
-                if not payee or raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+                if not payee or raw_amount <= 0 or not is_valid_frequency(frequency):
                     err = "Veuillez renseigner un tiers, un montant positif et une fréquence valide."
                     if is_ajax:
                         return jsonify({"ok": False, "error": err}), 400
@@ -3883,7 +3904,7 @@ def create_app(db_path: str | None = None) -> Flask:
         for rule in rules:
             if not rule["is_active"] or rule.get("transfer_group_id"):
                 continue
-            factor = MONTHLY_EQUIVALENT_FACTORS.get(rule["frequency"], 1.0)
+            factor = monthly_equivalent_factor(rule["frequency"])
             monthly_val = float(rule["amount"]) * factor
             if monthly_val >= 0:
                 monthly_income_est += monthly_val
@@ -3915,12 +3936,12 @@ def create_app(db_path: str | None = None) -> Flask:
         memo = (request.form.get("memo") or "").strip()
         tx_sign = request.form.get("tx_sign") or "expense"
         raw_amount = abs(_safe_float(request.form.get("amount"), 0.0))
-        frequency = request.form.get("frequency") or "monthly"
+        frequency = _read_frequency(request.form)
         start_date_str = (request.form.get("start_date") or date.today().isoformat()).strip()
         end_date_str = (request.form.get("end_date") or "").strip() or None
         auto_create = 1 if request.form.get("auto_create") else 0
 
-        if not account_id or not payee or raw_amount <= 0 or frequency not in FREQUENCY_LABELS:
+        if not account_id or not payee or raw_amount <= 0 or not is_valid_frequency(frequency):
             flash("Veuillez remplir correctement tous les champs de la mensualité.", "danger")
             return _safe_redirect("recurring")
 
@@ -3974,12 +3995,12 @@ def create_app(db_path: str | None = None) -> Flask:
         memo = (request.form.get("memo") or "").strip()
         tx_sign = request.form.get("tx_sign") or "expense"
         raw_amount = abs(_safe_float(request.form.get("amount"), 0.0))
-        frequency = request.form.get("frequency") or "monthly"
+        frequency = _read_frequency(request.form)
         next_due_str = (request.form.get("next_due_date") or "").strip()
         end_date_str = (request.form.get("end_date") or "").strip() or None
         auto_create = 1 if request.form.get("auto_create") else 0
 
-        if not account_id or not payee or raw_amount <= 0 or not next_due_str or frequency not in FREQUENCY_LABELS:
+        if not account_id or not payee or raw_amount <= 0 or not next_due_str or not is_valid_frequency(frequency):
             flash("Paramètres invalides pour la mensualité.", "danger")
             return _safe_redirect("recurring")
 

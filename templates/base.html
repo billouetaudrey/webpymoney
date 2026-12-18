@@ -575,12 +575,8 @@ tr.tx-pending:hover td, .tx-pending:hover {
         <div class="col-12 d-none" id="transferRecurringOptions">
           <div class="row g-3 border-top pt-2 mt-1">
             <div class="col-md-6">
-              <label class="form-label">Fréquence *</label>
-              <select name="frequency" id="transferFrequency" class="form-select">
-                {% for key, label in frequency_labels.items() %}
-                  <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-              </select>
+              <label class="form-label">Fréquence (tous les…) *</label>
+              <div class="input-group" data-freq-picker="transferFrequency"><input type="number" id="transferFreqInterval" name="frequency_interval" class="form-control" min="1" max="9999" step="1" value="1" style="max-width: 78px;" inputmode="numeric" required><select id="transferFreqUnit" name="frequency_unit" class="form-select"><option value="day">jour(s)</option><option value="week">semaine(s)</option><option value="month" selected>mois</option><option value="year">année(s)</option></select><input type="hidden" name="frequency" id="transferFrequency" value="monthly"></div>
             </div>
             <div class="col-md-6">
               <label class="form-label">Date de fin (optionnel)</label>
@@ -1553,6 +1549,85 @@ document.addEventListener("DOMContentLoaded", () => {
     syncFormPaymentMethods(ev.target.querySelector("form"));
   });
 });
+</script>
+<script>
+(function () {
+  const PRESET_TO_SPEC = {
+    daily: { interval: 1, unit: "day" },
+    weekly: { interval: 1, unit: "week" },
+    biweekly: { interval: 2, unit: "week" },
+    monthly: { interval: 1, unit: "month" },
+    bimonthly: { interval: 2, unit: "month" },
+    quarterly: { interval: 3, unit: "month" },
+    fourmonthly: { interval: 4, unit: "month" },
+    semiannual: { interval: 6, unit: "month" },
+    yearly: { interval: 1, unit: "year" },
+    biennial: { interval: 2, unit: "year" }
+  };
+  const SPEC_TO_PRESET = {
+    "1:week": "weekly",
+    "2:week": "biweekly",
+    "1:month": "monthly",
+    "2:month": "bimonthly",
+    "3:month": "quarterly",
+    "4:month": "fourmonthly",
+    "6:month": "semiannual",
+    "1:year": "yearly",
+    "2:year": "biennial"
+  };
+  window.parsePyMoneyFreq = function (code) {
+    const clean = String(code || "monthly").trim();
+    if (PRESET_TO_SPEC[clean]) return { ...PRESET_TO_SPEC[clean] };
+    const m = /^every:([1-9]\d{0,3}):(day|week|month|year)$/.exec(clean);
+    if (m) return { interval: parseInt(m[1], 10), unit: m[2] };
+    return { interval: 1, unit: "month" };
+  };
+  window.encodePyMoneyFreq = function (interval, unit) {
+    const n = parseInt(String(interval || "").trim(), 10);
+    if (!Number.isFinite(n) || n < 1 || n > 9999) return "__invalid__";
+    const u = String(unit || "month").trim();
+    if (!["day", "week", "month", "year"].includes(u)) return "__invalid__";
+    return SPEC_TO_PRESET[`${n}:${u}`] || `every:${n}:${u}`;
+  };
+  window.setPyMoneyFreq = function (hiddenId, code) {
+    const hidden = document.getElementById(hiddenId);
+    if (!hidden) return;
+    const spec = window.parsePyMoneyFreq(code);
+    const picker = hidden.closest("[data-freq-picker]");
+    if (picker) {
+      const iEl = picker.querySelector('input[name="frequency_interval"]');
+      const uEl = picker.querySelector('select[name="frequency_unit"]');
+      if (iEl) iEl.value = String(spec.interval);
+      if (uEl) uEl.value = spec.unit;
+    }
+    hidden.value = window.encodePyMoneyFreq(spec.interval, spec.unit);
+  };
+  function syncPicker(picker, notify) {
+    const hiddenId = picker.getAttribute("data-freq-picker");
+    const hidden = document.getElementById(hiddenId);
+    const iEl = picker.querySelector('input[name="frequency_interval"]');
+    const uEl = picker.querySelector('select[name="frequency_unit"]');
+    if (!hidden || !iEl || !uEl) return;
+    const raw = iEl.value.trim();
+    if (!raw) { hidden.value = "__invalid__"; return; }
+    const code = window.encodePyMoneyFreq(raw, uEl.value);
+    if (code === "__invalid__") { hidden.value = "__invalid__"; return; }
+    hidden.value = code;
+    if (notify) hidden.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  document.addEventListener("input", (e) => {
+    if (e.target && e.target.name === "frequency_interval") {
+      const picker = e.target.closest("[data-freq-picker]");
+      if (picker) syncPicker(picker, true);
+    }
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target && (e.target.name === "frequency_interval" || e.target.name === "frequency_unit")) {
+      const picker = e.target.closest("[data-freq-picker]");
+      if (picker) syncPicker(picker, true);
+    }
+  });
+})();
 </script>
 </body>
 </html>

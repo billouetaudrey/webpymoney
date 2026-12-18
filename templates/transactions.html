@@ -514,12 +514,8 @@
           </div>
         </div>
         <div class="col-md-4">
-          <label class="form-label">Fréquence *</label>
-          <select name="frequency" id="makeRecFrequency" class="form-select">
-            {% for key, label in frequency_labels.items() %}
-              <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
-            {% endfor %}
-          </select>
+          <label class="form-label">Fréquence (tous les…) *</label>
+          <div class="input-group" data-freq-picker="makeRecFrequency"><input type="number" id="makeRecFreqInterval" name="frequency_interval" class="form-control" min="1" max="9999" step="1" value="1" style="max-width: 78px;" inputmode="numeric" required><select id="makeRecFreqUnit" name="frequency_unit" class="form-select"><option value="day">jour(s)</option><option value="week">semaine(s)</option><option value="month" selected>mois</option><option value="year">année(s)</option></select><input type="hidden" name="frequency" id="makeRecFrequency" value="monthly"></div>
         </div>
         <div class="col-md-4">
           <label class="form-label">Prochaine échéance *</label>
@@ -643,11 +639,7 @@
             </div>
             <div class="col-md-4">
               <label class="form-label small mb-1">Périodicité</label>
-              <select id="recNewFrequency" class="form-select form-select-sm">
-                {% for key, label in frequency_labels.items() %}
-                  <option value="{{ key }}" {% if key == 'monthly' %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-              </select>
+              <div class="input-group input-group-sm" data-freq-picker="recNewFrequency"><input type="number" id="recNewFreqInterval" name="frequency_interval" class="form-control" min="1" max="9999" step="1" value="1" style="max-width: 78px;" inputmode="numeric" required><select id="recNewFreqUnit" name="frequency_unit" class="form-select"><option value="day">jour(s)</option><option value="week">semaine(s)</option><option value="month" selected>mois</option><option value="year">année(s)</option></select><input type="hidden" id="recNewFrequency" value="monthly"></div>
             </div>
             <div class="col-md-4">
               <label class="form-label small mb-1">Prochaine échéance</label>
@@ -700,13 +692,16 @@
     function computeNextDueIso(baseIso, freq) {
       const parts = (baseIso || "").split("-").map(Number);
       if (parts.length !== 3 || parts.some(Number.isNaN)) return baseIso;
+      if (freq === "__invalid__") return baseIso;
       const [y, m, d] = parts;
       const pad = (n) => String(n).padStart(2, "0");
-      if (freq === "weekly" || freq === "biweekly") {
-        const dt = new Date(Date.UTC(y, m - 1, d + (freq === "weekly" ? 7 : 14)));
+      const spec = window.parsePyMoneyFreq ? window.parsePyMoneyFreq(freq) : { interval: 1, unit: "month" };
+      if (spec.unit === "day" || spec.unit === "week") {
+        const delta = spec.unit === "day" ? spec.interval : spec.interval * 7;
+        const dt = new Date(Date.UTC(y, m - 1, d + delta));
         return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
       }
-      const monthsToAdd = freq === "quarterly" ? 3 : freq === "yearly" ? 12 : freq === "biennial" ? 24 : 1;
+      const monthsToAdd = spec.unit === "year" ? spec.interval * 12 : spec.interval;
       const zeroMonth = (m - 1) + monthsToAdd;
       const targetYear = y + Math.floor(zeroMonth / 12);
       const targetMonth = (zeroMonth % 12) + 1;
@@ -792,7 +787,7 @@
           syncMakeRecType();
         }
         if (makeRecFreqEl && makeRecStartEl) {
-          makeRecFreqEl.value = "monthly";
+          if (window.setPyMoneyFreq) window.setPyMoneyFreq("makeRecFrequency", "monthly"); else makeRecFreqEl.value = "monthly";
           makeRecFreqEl.dataset.sourceDate = d.date || "";
           makeRecStartEl.value = computeNextDueIso(d.date, "monthly");
         }
@@ -950,7 +945,7 @@
           document.getElementById("recNewAccount").value = String(ns.account_id);
           document.getElementById("recNewCategory").value = ns.category_id ? String(ns.category_id) : "";
           document.getElementById("recNewMemo").value = ns.memo || "";
-          recNewFreqEl.value = ns.frequency || "monthly";
+          if (window.setPyMoneyFreq) window.setPyMoneyFreq("recNewFrequency", ns.frequency || "monthly"); else recNewFreqEl.value = ns.frequency || "monthly";
           recNewFreqEl.dataset.sourceDate = tx.date;
           recNewNextDateEl.value = ns.next_date;
 

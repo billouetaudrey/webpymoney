@@ -12,7 +12,7 @@ from typing import Any
 
 import chardet
 
-from services.scheduler import parse_iso_date
+from services.scheduler import parse_iso_date, encode_frequency_spec, format_frequency_label, is_valid_frequency
 
 CSV_HEADERS = [
     "compte",
@@ -36,6 +36,9 @@ _FREQ_EXPORT_LABELS = {
     "quarterly": "trimestriel",
     "yearly": "annuel",
     "biennial": "tous les 2 ans",
+    "bimonthly": "bimestriel",
+    "fourmonthly": "quadrimestriel",
+    "semiannual": "semestriel",
 }
 
 _FREQ_IMPORT_MAP = {
@@ -68,7 +71,53 @@ _FREQ_IMPORT_MAP = {
     "tous les 2 ans": "biennial",
     "2 ans": "biennial",
     "2ans": "biennial",
+    "bimonthly": "bimonthly",
+    "bimestriel": "bimonthly",
+    "bimestrielle": "bimonthly",
+    "tous les 2 mois": "bimonthly",
+    "2 mois": "bimonthly",
+    "2mois": "bimonthly",
+    "fourmonthly": "fourmonthly",
+    "quadrimestriel": "fourmonthly",
+    "quadrimestrielle": "fourmonthly",
+    "tous les 4 mois": "fourmonthly",
+    "4 mois": "fourmonthly",
+    "4mois": "fourmonthly",
+    "semiannual": "semiannual",
+    "semestriel": "semiannual",
+    "semestrielle": "semiannual",
+    "tous les 6 mois": "semiannual",
+    "6 mois": "semiannual",
+    "6mois": "semiannual",
 }
+
+def _format_freq_export(code: str) -> str:
+    clean = (code or "").strip()
+    if clean in _FREQ_EXPORT_LABELS:
+        return _FREQ_EXPORT_LABELS[clean]
+    return format_frequency_label(clean).lower()
+
+
+def _parse_freq_import(raw: str) -> str | None:
+    clean = re.sub(r"\s+", " ", (raw or "").strip().lower())
+    if not clean:
+        return None
+    if clean in _FREQ_IMPORT_MAP:
+        return _FREQ_IMPORT_MAP[clean]
+    if is_valid_frequency(clean):
+        return clean
+    m = re.match(
+        r"^(?:tous les|toutes les|chaque|every)?\s*([1-9]\d{0,3})\s*"
+        r"(jours?|j|semaines?|sem|mois|ans?|ann[eé]es?|days?|weeks?|months?|years?)$",
+        clean,
+    )
+    if m:
+        try:
+            return encode_frequency_spec(m.group(1), m.group(2))
+        except ValueError:
+            return None
+    return None
+
 
 _CATEGORY_PALETTE = [
     "#0d6efd",
@@ -228,7 +277,7 @@ def export_recurring_csv(conn: sqlite3.Connection) -> bytes:
                 tx_type,
                 r["payee"],
                 f"{abs(amt):.2f}".replace(".", ","),
-                _FREQ_EXPORT_LABELS.get(r["frequency"], r["frequency"]),
+                _format_freq_export(r["frequency"]),
                 r["category_name"],
                 parse_iso_date(r["start_date"]).strftime("%d/%m/%Y"),
                 parse_iso_date(r["end_date"]).strftime("%d/%m/%Y") if r["end_date"] else "",
@@ -333,7 +382,7 @@ def import_recurring_csv(
 
         # Frequency
         raw_freq = row.get("frequence", "mensuel").strip().lower() or "mensuel"
-        frequency = _FREQ_IMPORT_MAP.get(raw_freq)
+        frequency = _parse_freq_import(raw_freq)
         if not frequency:
             errors.append(f"Ligne {line_num} ({payee}) ignorée : fréquence inconnue « {raw_freq} ».")
             skipped += 1
