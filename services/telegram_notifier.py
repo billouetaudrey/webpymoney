@@ -233,6 +233,8 @@ def build_sync_notification_text(
         if alert_txt and alert_txt not in dsp2_warnings:
             dsp2_warnings.append(alert_txt)
 
+    overdraft_alerts: list[str] = []
+    alert_insert_idx = len(lines)
     if cfg.get("tg_show_balances") == "1" and accounts:
         lines.append("")
         lines.append("💳 <b>Soldes des comptes</b>")
@@ -277,9 +279,17 @@ def build_sync_notification_text(
             total_up_deb += up_deb
             up_bal = float(acc["current_balance"]) + up_cred + up_deb
             up_bal_str = _fmt_eur_tg(up_bal, signed=True)
-            upcoming_lines.append(
-                f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
-            )
+            if up_bal <= -0.005:
+                overdraft_alerts.append(
+                    f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
+                )
+                upcoming_lines.append(
+                    f"• 🚨 <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
+                )
+            else:
+                upcoming_lines.append(
+                    f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
+                )
             delta_parts: list[str] = []
             if up_cred >= 0.005:
                 delta_parts.append(f"➕ <code>{html.escape(_fmt_eur_tg(up_cred, signed=True))}</code>")
@@ -297,6 +307,10 @@ def build_sync_notification_text(
                 lines.append(
                     f"💰 <b>Total à venir</b> : <code>{html.escape(_fmt_eur_tg(total_up_bal, signed=True))}</code>"
                 )
+
+        if overdraft_alerts:
+            banner = ["", "🚨 <b>ALERTE DÉCOUVERT À VENIR</b>", *overdraft_alerts]
+            lines[alert_insert_idx:alert_insert_idx] = banner
 
     if dsp2_warnings:
         lines.append("")
