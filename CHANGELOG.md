@@ -5,7 +5,7 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
-## [Non publié]
+## [0.2.0] - 2026-12-23
 
 ### Modifié
 - Notifications Telegram (`services/telegram_notifier.py`) : refonte du formatage compact mobile (`tg-compact-v2`) avec mode condensé sur une ligne lorsqu'un seul compte est configuré sans nouvelle opération ni alerte, affichage prioritaire des alertes découvert en tête de message, regroupement des soldes à venir et résumé crédits/débits/net adapté au nombre d'opérations ajoutées.

@@ -208,24 +208,25 @@ def build_sync_notification_text(
     else:
         accounts = all_accounts
 
-    today_iso = date.today().isoformat()
-    lines: list[str] = []
-    if is_test:
-        lines.append("🧪 <b>[TEST] WebPyMoney</b>")
-    else:
-        lines.append("🏦 <b>WebPyMoney</b>")
-
+    today_iso = date.today().isoformat()  # tg-compact-v2
+    short_ts = ""
     if cfg.get("tg_show_sync_time") == "1":
-        ts_str = _fmt_sync_timestamp(sync_result.get("synced_at"))
-        lines.append(f"🕒 <i>{html.escape(ts_str)}</i>")
+        raw_ts = sync_result.get("synced_at")
+        parsed_dt = None
+        if raw_ts:
+            try:
+                parsed_dt = datetime.fromisoformat(str(raw_ts)[:19])
+            except ValueError:
+                parsed_dt = None
+        short_ts = (parsed_dt or datetime.now()).strftime("%d/%m \u00b7 %H:%M")
 
-    # Balances + DSP2 alerts
+    # DSP2 alerts
     dsp2_warnings: list[str] = []
     for a in accounts:
         days = a.get("consent_days_left")
         st = a.get("sync_status")
         if st == "expired":
-            dsp2_warnings.append(f"{a['name']} (expiré)")
+            dsp2_warnings.append(f"{a['name']} (expir\u00e9)")
         elif days is not None and days < 7:
             dsp2_warnings.append(f"{a['name']} ({days} j)")
     for alert in sync_result.get("alerts") or []:
@@ -233,161 +234,179 @@ def build_sync_notification_text(
         if alert_txt and alert_txt not in dsp2_warnings:
             dsp2_warnings.append(alert_txt)
 
-    overdraft_alerts: list[str] = []
-    alert_insert_idx = len(lines)
-    if cfg.get("tg_show_balances") == "1" and accounts:
-        lines.append("")
-        lines.append("💳 <b>Soldes des comptes</b>")
-        for acc in accounts:
-            bal_str = _fmt_eur_tg(float(acc["current_balance"]), signed=True)
-            lines.append(f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(bal_str)}</code>")
-        if len(accounts) > 1:
-            total_bal = sum(float(a["current_balance"]) for a in accounts)
-            lines.append(f"💰 <b>Total</b> : <code>{html.escape(_fmt_eur_tg(total_bal, signed=True))}</code>")
+    show_balances = cfg.get("tg_show_balances") == "1" and bool(accounts)
+    show_added = cfg.get("tg_show_added_details") == "1"
+    added_txs, added_count = (
+        _filter_added_transactions(sync_result, selected_ids) if show_added else ([], 0)
+    )
 
-        # Soldes à venir (opérations en base avec date > aujourd'hui).
-        # Pour ne compter que les opérations bancaires en attente (PDNG/Woob),
-        # ajoute : AND fitid LIKE 'pending_%' dans le WHERE ci-dessous.
+    # Upcoming balances (date > today). Add AND fitid LIKE 'pending_%' for PDNG only.
+    upcoming_entries: list[tuple[dict[str, Any], float, float, float]] = []
+    overdraft_alerts: list[str] = []
+    if show_balances:
         acc_ids = [int(a["id"]) for a in accounts]
         placeholders = ",".join("?" for _ in acc_ids)
         up_rows = conn.execute(
-            f"""
-            SELECT
-                account_id,
-                COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0.0 END), 0.0),
-                COALESCE(SUM(CASE WHEN amount < 0 THEN amount ELSE 0.0 END), 0.0)
-            FROM transactions
-            WHERE account_id IN ({placeholders})
-              AND date > ?
-            GROUP BY account_id
-            """,
+            f"SELECT account_id, "
+            f"COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0.0 END), 0.0), "
+            f"COALESCE(SUM(CASE WHEN amount < 0 THEN amount ELSE 0.0 END), 0.0) "
+            f"FROM transactions WHERE account_id IN ({placeholders}) AND date > ? "
+            f"GROUP BY account_id",
             (*acc_ids, today_iso),
         ).fetchall()
-        upcoming_by_acc = {
-            int(r[0]): (round(float(r[1]), 2), round(float(r[2]), 2))
-            for r in up_rows
-        }
-
-        upcoming_lines: list[str] = []
-        total_up_cred = 0.0
-        total_up_deb = 0.0
+        upcoming_by_acc = {int(r[0]): (round(float(r[1]), 2), round(float(r[2]), 2)) for r in up_rows}
         for acc in accounts:
             up_cred, up_deb = upcoming_by_acc.get(int(acc["id"]), (0.0, 0.0))
             if up_cred < 0.005 and up_deb > -0.005:
                 continue
-            total_up_cred += up_cred
-            total_up_deb += up_deb
             up_bal = float(acc["current_balance"]) + up_cred + up_deb
-            up_bal_str = _fmt_eur_tg(up_bal, signed=True)
+            upcoming_entries.append((acc, up_cred, up_deb, up_bal))
             if up_bal <= -0.005:
                 overdraft_alerts.append(
-                    f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
-                )
-                upcoming_lines.append(
-                    f"• 🚨 <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
-                )
-            else:
-                upcoming_lines.append(
-                    f"• <b>{html.escape(acc['name'])}</b> : <code>{html.escape(up_bal_str)}</code>"
-                )
-            delta_parts: list[str] = []
-            if up_cred >= 0.005:
-                delta_parts.append(f"➕ <code>{html.escape(_fmt_eur_tg(up_cred, signed=True))}</code>")
-            if up_deb <= -0.005:
-                delta_parts.append(f"➖ <code>{html.escape(_fmt_eur_tg(up_deb, signed=True))}</code>")
-            if delta_parts:
-                upcoming_lines.append("  └ " + "  ·  ".join(delta_parts))
-
-        if upcoming_lines:
-            lines.append("")
-            lines.append("🔮 <b>Soldes à venir</b>")
-            lines.extend(upcoming_lines)
-            if len(accounts) > 1:
-                total_up_bal = sum(float(a["current_balance"]) for a in accounts) + total_up_cred + total_up_deb
-                lines.append(
-                    f"💰 <b>Total à venir</b> : <code>{html.escape(_fmt_eur_tg(total_up_bal, signed=True))}</code>"
+                    f"\u2022 <b>{html.escape(acc['name'])}</b> : <code>{html.escape(_fmt_eur_tg(up_bal, signed=True))}</code>"
                 )
 
+    def _fmt_deltas(up_cred: float, up_deb: float) -> str:
+        parts = []
+        if up_cred >= 0.005:
+            parts.append(f"<code>{html.escape(_fmt_eur_tg(up_cred, signed=True))}</code>")
+        if up_deb <= -0.005:
+            parts.append(f"<code>{html.escape(_fmt_eur_tg(up_deb, signed=True))}</code>")
+        return ("  \u21b3 " + "  \u00b7  ".join(parts)) if parts else ""
+
+    # Compact 1-line mode: single account, 0 new ops, no upcoming, no alerts
+    if (
+        show_balances
+        and len(accounts) == 1
+        and not added_txs
+        and added_count == 0
+        and not upcoming_entries
+        and not overdraft_alerts
+        and not dsp2_warnings
+    ):
+        acc = accounts[0]
+        bal_str = _fmt_eur_tg(float(acc["current_balance"]), signed=True)
+        head = "\U0001f9ea <b>[TEST]</b>" if is_test else "\U0001f3e6"
+        if short_ts:
+            sep = " \u00b7 " if is_test else " "
+            head += f"{sep}<b>{html.escape(short_ts)}</b>"
+        ras = " (RAS)" if show_added else ""
+        return f"{head} \u2014 <b>{html.escape(acc['name'])}</b> : <code>{html.escape(bal_str)}</code>{ras}"[:TELEGRAM_MAX_LEN]
+
+    lines: list[str] = []
+    if is_test:
+        lines.append(
+            f"\U0001f9ea <b>[TEST]</b> \u00b7 <i>{html.escape(short_ts)}</i>" if short_ts else "\U0001f9ea <b>[TEST] Synchro</b>"
+        )
+    else:
+        lines.append(f"\U0001f3e6 <b>{html.escape(short_ts)}</b>" if short_ts else "\U0001f3e6 <b>Synchro</b>")
+
+    if overdraft_alerts:
+        lines.extend(["", "\U0001f6a8 <b>ALERTE D\u00c9COUVERT \u00c0 VENIR</b>", *overdraft_alerts])
+
+    if show_balances:
         if overdraft_alerts:
-            banner = ["", "🚨 <b>ALERTE DÉCOUVERT À VENIR</b>", *overdraft_alerts]
-            lines[alert_insert_idx:alert_insert_idx] = banner
+            lines.append("")
+        if len(accounts) == 1:
+            acc = accounts[0]
+            bal_str = _fmt_eur_tg(float(acc["current_balance"]), signed=True)
+            lines.append(f"\U0001f4b3 <b>{html.escape(acc['name'])}</b> : <code>{html.escape(bal_str)}</code>")
+        else:
+            lines.extend(["", "\U0001f4b3 <b>Soldes des comptes</b>"])
+            for acc in accounts:
+                bal_str = _fmt_eur_tg(float(acc["current_balance"]), signed=True)
+                lines.append(f"\u2022 <b>{html.escape(acc['name'])}</b> : <code>{html.escape(bal_str)}</code>")
+            total_bal = sum(float(a["current_balance"]) for a in accounts)
+            lines.append(f"\U0001f4b0 <b>Total</b> : <code>{html.escape(_fmt_eur_tg(total_bal, signed=True))}</code>")
+
+        if upcoming_entries:
+            if len(accounts) == 1:
+                _, up_cred, up_deb, up_bal = upcoming_entries[0]
+                flag = "\U0001f6a8 " if up_bal <= -0.005 else ""
+                lines.append(f"\U0001f52e <b>\u00c0 venir</b> : {flag}<code>{html.escape(_fmt_eur_tg(up_bal, signed=True))}</code>")
+                dline = _fmt_deltas(up_cred, up_deb)
+                if dline:
+                    lines.append(dline)
+            else:
+                up_title = "Solde \u00e0 venir" if len(upcoming_entries) == 1 else "Soldes \u00e0 venir"
+                lines.extend(["", f"\U0001f52e <b>{up_title}</b>"])
+                total_up_cred = sum(x[1] for x in upcoming_entries)
+                total_up_deb = sum(x[2] for x in upcoming_entries)
+                for acc, up_cred, up_deb, up_bal in upcoming_entries:
+                    dot = "\u2022 \U0001f6a8 " if up_bal <= -0.005 else "\u2022 "
+                    lines.append(f"{dot}<b>{html.escape(acc['name'])}</b> : <code>{html.escape(_fmt_eur_tg(up_bal, signed=True))}</code>")
+                    dline = _fmt_deltas(up_cred, up_deb)
+                    if dline:
+                        lines.append(dline)
+                total_up_bal = sum(float(a["current_balance"]) for a in accounts) + total_up_cred + total_up_deb
+                lines.append(f"\U0001f4b0 <b>Total \u00e0 venir</b> : <code>{html.escape(_fmt_eur_tg(total_up_bal, signed=True))}</code>")
 
     if dsp2_warnings:
-        lines.append("")
-        lines.append(f"⚠️ <b>DSP2 à renouveler :</b> {html.escape(', '.join(dsp2_warnings))}")
+        lines.extend(["", f"\u26a0\ufe0f <b>DSP2 \u00e0 renouveler :</b> {html.escape(', '.join(dsp2_warnings))}"])
 
-    # Added operations summary & mobile-friendly cards
     detail_entries: list[str] = []
     overflow_note = ""
-    if cfg.get("tg_show_added_details") == "1":
-        added_txs, added_count = _filter_added_transactions(sync_result, selected_ids)
+    if show_added:
         lines.append("")
         if added_txs:
-            lines.append(f"📥 <b>Opérations ajoutées ({added_count})</b>")
-            credits = sum(float(t["amount"]) for t in added_txs if float(t["amount"]) > 0)
-            debits = sum(abs(float(t["amount"])) for t in added_txs if float(t["amount"]) < 0)
-            net = credits - debits
-            stat_parts: list[str] = []
-            if credits > 0:
-                stat_parts.append(f"➕\u00a0<code>{html.escape(_fmt_eur_tg(credits, signed=True))}</code>")
-            if debits > 0:
-                stat_parts.append(f"➖\u00a0<code>{html.escape(_fmt_eur_tg(-debits, signed=True))}</code>")
-            if stat_parts:
-                lines.append("  ·  ".join(stat_parts))
-            if credits > 0 and debits > 0:
-                lines.append(f"📊\u00a0Net : <code>{html.escape(_fmt_eur_tg(net, signed=True))}</code>")
+            label = "1 nouvelle op\u00e9ration" if added_count == 1 else f"{added_count} nouvelles op\u00e9rations"
+            lines.append(f"\U0001f4e5 <b>{label}</b>")
+            if len(added_txs) >= 2:
+                credits = sum(float(t["amount"]) for t in added_txs if float(t["amount"]) > 0)
+                debits = sum(abs(float(t["amount"])) for t in added_txs if float(t["amount"]) < 0)
+                if credits > 0 and debits > 0:
+                    lines.append(
+                        f"\U0001f7e2\u00a0<code>{html.escape(_fmt_eur_tg(credits, signed=True))}</code>"
+                        f"  \u00b7  \U0001f534\u00a0<code>{html.escape(_fmt_eur_tg(-debits, signed=True))}</code>"
+                    )
+                    lines.append(f"\U0001f4ca\u00a0Net : <code>{html.escape(_fmt_eur_tg(credits - debits, signed=True))}</code>")
+                elif credits > 0:
+                    lines.append(f"\U0001f4ca\u00a0Total : <code>{html.escape(_fmt_eur_tg(credits, signed=True))}</code>")
+                elif debits > 0:
+                    lines.append(f"\U0001f4ca\u00a0Total : <code>{html.escape(_fmt_eur_tg(-debits, signed=True))}</code>")
 
-            distinct_acc_names = {
-                str(t.get("account_name") or "").strip()
-                for t in added_txs
-                if str(t.get("account_name") or "").strip()
-            }
-            show_acc_tag = len(accounts) > 1 or len(distinct_acc_names) > 1
-
+            distinct_acc = {str(t.get("account_name") or "").strip() for t in added_txs if str(t.get("account_name") or "").strip()}
+            show_acc_tag = len(accounts) > 1 or len(distinct_acc) > 1
             max_items = 15
             for t in added_txs[:max_items]:
                 amt = float(t["amount"])
-                dot = "🟢" if amt > 0 else ("🔴" if amt < 0 else "⚪")
+                dot = "\U0001f7e2" if amt > 0 else ("\U0001f534" if amt < 0 else "\u26aa")
                 raw_date = str(t.get("date") or "")[:10]
                 d_fr = _fmt_short_date(raw_date)
-                amt_str = html.escape(_fmt_eur_tg(amt, signed=True))
-                payee = html.escape(str(t.get("payee") or "Opération").strip()[:56])
+                payee = html.escape(str(t.get("payee") or "Op\u00e9ration").strip()[:56])
                 acc_name = html.escape(str(t.get("account_name") or "").strip())
-
-                head_parts = [f"{dot} <b>{d_fr}</b>" if d_fr else dot, f"<code>{amt_str}</code>"]
+                head_parts = [f"{dot} <b>{d_fr}</b>" if d_fr else dot, f"<code>{html.escape(_fmt_eur_tg(amt, signed=True))}</code>"]
                 if show_acc_tag and acc_name:
                     head_parts.append(f"<i>{acc_name}</i>")
                 if t.get("is_reconciled"):
-                    head_parts.append("<i>✅ Rapprochée</i>")
+                    head_parts.append("<i>\u2713 Rapproch\u00e9e</i>")
                 elif len(raw_date) == 10 and raw_date > today_iso:
-                    head_parts.append("<i>⏳ À venir</i>")
+                    head_parts.append("<i>\u23f3 \u00c0 venir</i>")
                 else:
-                    head_parts.append("<i>Non rapprochée</i>")
-
-                entry_lines = [" · ".join(head_parts), payee]
+                    head_parts.append("<i>Non rapproch\u00e9e</i>")
+                entry_lines = [" \u00b7 ".join(head_parts), payee]
                 rec_payee = str(t.get("reconciled_payee") or "").strip()
                 if rec_payee:
-                    entry_lines.append(f"🔄 <i>Mensualité : {html.escape(rec_payee[:36])}</i>")
+                    entry_lines.append(f"\U0001f504 <i>Mensualit\u00e9 : {html.escape(rec_payee[:36])}</i>")
                 detail_entries.append("\n".join(entry_lines))
-
             if len(added_txs) > max_items:
-                overflow_note = f"<i>+ {len(added_txs) - max_items} autre(s) opération(s)</i>"
+                overflow_note = f"<i>+ {len(added_txs) - max_items} autre(s) op\u00e9ration(s)</i>"
+        elif added_count == 0:
+            lines.append("\U0001f4e5 <i>Aucune nouvelle op\u00e9ration</i>")
         else:
-            lines.append(f"📥 <b>Opérations ajoutées :</b> {added_count}")
+            label = "1 nouvelle op\u00e9ration" if added_count == 1 else f"{added_count} nouvelles op\u00e9rations"
+            lines.append(f"\U0001f4e5 <b>{label}</b>")
 
     base_text = "\n".join(lines)
     if not detail_entries:
         return base_text[:TELEGRAM_MAX_LEN]
 
-    # Assemble inside a single blockquote with safe truncation below Telegram's 4096-char limit
     kept_entries: list[str] = []
     truncated_note = ""
     for idx, entry in enumerate(detail_entries):
         block = "<blockquote>" + "\n\n".join(kept_entries + [entry]) + "</blockquote>"
-        candidate = base_text + "\n" + block
-        if len(candidate) > TELEGRAM_MAX_LEN - 80:
-            remaining = len(detail_entries) - idx
-            truncated_note = f"<i>… + {remaining} autre(s) ligne(s) tronquée(s)</i>"
+        if len(base_text + "\n\n" + block) > TELEGRAM_MAX_LEN - 80:
+            truncated_note = f"<i>\u2026 + {len(detail_entries) - idx} autre(s) ligne(s) tronqu\u00e9e(s)</i>"
             break
         kept_entries.append(entry)
 
@@ -399,7 +418,6 @@ def build_sync_notification_text(
     elif overflow_note:
         out += "\n" + overflow_note
     return out
-
 
 def notify_sync_result(
     conn: sqlite3.Connection,
