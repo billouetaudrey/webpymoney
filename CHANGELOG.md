@@ -1,0 +1,36 @@
+# Changelog
+
+Toutes les modifications notables de ce projet sont documentées dans ce fichier.
+
+Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
+et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
+
+## [Non publié]
+
+### Modifié
+- Notifications Telegram (`services/telegram_notifier.py`) : refonte du formatage compact mobile (`tg-compact-v2`) avec mode condensé sur une ligne lorsqu'un seul compte est configuré sans nouvelle opération ni alerte, affichage prioritaire des alertes découvert en tête de message, regroupement des soldes à venir et résumé crédits/débits/net adapté au nombre d'opérations ajoutées.
+
+## [0.1.0] - 2026-12-19
+
+### Ajouté
+- Application web **WebPyMoney** (Flask, SQLite3, Pandas, Plotly, Bootstrap 5) de gestion de finances personnelles multi-comptes avec tableau de bord personnalisable, solde pointé, solde minimum mensuel, capacité d'épargne et audit des virements internes.
+- Synchronisation bancaire multibanques via **Woob** (Crédit Agricole régional `cragr`, multi-banques, renouvellement DSP2/SécuriPass/OTP, mise à jour intégrée et script CLI `sync_bank.py`) et via **Revolut OpenBanking DSP2** (Enable Banking).
+- Imports bancaires **OFX/QFX**, **Microsoft Money (QIF)** et **Revolut CSV** (comptes courants FR/EN/legacy et épargne/Compte boosté).
+- Rapprochement bancaire à 3 modes (`R`), fusion automatique des opérations en attente (`pending_`), fusion manuelle des doublons, filtre de détection des doublons, filtre rapproché/à rapprocher et mémorisation des `FITID` supprimés (`ignored_fitids`) pour bloquer leur réimport.
+- Mensualités, mensualisation d'opérations existantes, virements inter-comptes ponctuels ou réguliers, fréquences personnalisées, action « Ignorer une mensualité », surbrillance des nouvelles opérations et des mensualités en retard, et lien direct depuis la liste des opérations (`Lier` / badge `Mensualité`).
+- Modes de paiement contextuels (`payment_method`) selon le sens de l'opération (Revenu vs Dépense), filtrage dédié et inférence automatique.
+- Notifications **Telegram** paramétrables après synchronisation (comptes suivis, soldes actuels et soldes/débits à venir, alerte découvert à venir, mention explicite `Mensualité`, date `(à venir le JJ/MM)`, alertes DSP2).
+- Sauvegardes SQLite automatiques, apprentissage des catégories, corbeille/annulation des suppressions et modifications, et export/import complet de la base de données.
+- Export graphique **PDF vectoriel** (revenus/dépenses, évolution du solde, analyse par banque) et support **PWA** installable (manifest, icônes, service worker).
+
+### Modifié
+- Déplacement des paramètres Telegram, des sauvegardes et de la maintenance Woob vers `/settings`.
+- Amélioration de l'interface : distinction comptes courants/épargne dans le menu latéral, tri interactif sur Date et Montant, application automatique des filtres, affichage plus discret des opérations en attente et présentation côte à côte des badges `Rapproché` et `Lié`.
+- Formatage mobile des notifications Telegram (badges selon la date, ligne net dédiée).
+- Mise à jour du `README.md`.
+
+### Corrigé
+- Migration de `recurring_transactions` compatible avec les triggers SQLite existants.
+- Lecture, inclusion dans les requêtes `SELECT`, échappement Jinja2 et filtrage dynamique des modes de paiement (`payment_method`).
+- Contraste en mode sombre (badge `Auto`, sauvegardes, règles apprises) et chargement des sauvegardes/règles dans `bank_connect` et `categories`.
+- Domaines régionaux Crédit Agricole (`www.ca-*.fr`), empreintes `FITID` déterministes après 2FA et messages d'erreur explicites lors du renouvellement Woob.
