@@ -5,6 +5,11 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
+## [Unreleased] - 2026-12-25
+
+### Modifie
+- Telegram (compte unique) : ordre chronologique Solde -> Operations/Retraits a venir -> Solde apres retrait avec alerte `🚨` integree et suppression du bandeau duplique.
+
 ## [0.2.0] - 2026-12-23
 
 ### Modifié

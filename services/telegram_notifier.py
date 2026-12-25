@@ -301,7 +301,8 @@ def build_sync_notification_text(
     else:
         lines.append(f"\U0001f3e6 <b>{html.escape(short_ts)}</b>" if short_ts else "\U0001f3e6 <b>Synchro</b>")
 
-    if overdraft_alerts:
+    # tg-order-v3: en compte unique, l alerte est portee directement par la ligne de solde apres retrait.
+    if overdraft_alerts and len(accounts) > 1:
         lines.extend(["", "\U0001f6a8 <b>ALERTE D\u00c9COUVERT \u00c0 VENIR</b>", *overdraft_alerts])
 
     if show_balances:
@@ -322,11 +323,21 @@ def build_sync_notification_text(
         if upcoming_entries:
             if len(accounts) == 1:
                 _, up_cred, up_deb, up_bal = upcoming_entries[0]
-                flag = "\U0001f6a8 " if up_bal <= -0.005 else ""
-                lines.append(f"\U0001f52e <b>\u00c0 venir</b> : {flag}<code>{html.escape(_fmt_eur_tg(up_bal, signed=True))}</code>")
-                dline = _fmt_deltas(up_cred, up_deb)
-                if dline:
-                    lines.append(dline)
+                net_up = up_cred + up_deb
+                delta_label = (
+                    "Retraits \u00e0 venir" if (up_deb <= -0.005 and up_cred < 0.005)
+                    else ("Cr\u00e9dits \u00e0 venir" if (up_cred >= 0.005 and up_deb > -0.005) else "Op\u00e9rations \u00e0 venir")
+                )
+                lines.append(f"\U0001f52e <b>{delta_label}</b> : <code>{html.escape(_fmt_eur_tg(net_up, signed=True))}</code>")
+                if up_cred >= 0.005 and up_deb <= -0.005:
+                    dline = _fmt_deltas(up_cred, up_deb)
+                    if dline:
+                        lines.append(dline)
+                after_label = "Solde apr\u00e8s retrait" if up_deb <= -0.005 else "Solde apr\u00e8s op\u00e9rations"
+                if up_bal <= -0.005:
+                    lines.append(f"\U0001f6a8 <b>{after_label}</b> : <code>{html.escape(_fmt_eur_tg(up_bal, signed=True))}</code>")
+                else:
+                    lines.append(f"\u2705 <b>{after_label}</b> : <code>{html.escape(_fmt_eur_tg(up_bal, signed=True))}</code>")
             else:
                 up_title = "Solde \u00e0 venir" if len(upcoming_entries) == 1 else "Soldes \u00e0 venir"
                 lines.extend(["", f"\U0001f52e <b>{up_title}</b>"])
