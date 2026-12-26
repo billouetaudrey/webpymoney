@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch WebPyMoney update trigger file
+
+[Path]
+PathExists=/home/billou/Téléchargements/Money/pymoney/data/updater/trigger.json
+
+[Install]
+WantedBy=multi-user.target

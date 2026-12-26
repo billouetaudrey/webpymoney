@@ -61,7 +61,12 @@ from services.scheduler import (
     parse_iso_date,
     process_due_recurring, encode_frequency_spec, format_frequency_label, is_valid_frequency, monthly_equivalent_factor, parse_frequency_spec)
 from services import enablebanking_sync, woob_sync
-from services.updater import check_for_updates, get_app_version
+from services.updater import (
+    check_for_updates,
+    get_app_version,
+    get_update_apply_status,
+    request_update_apply,
+)
 from services.backup_manager import (
     create_backup,
     ensure_daily_backup,
@@ -3874,6 +3879,19 @@ def create_app(db_path: str | None = None) -> Flask:
         force = str(request.args.get("force") or "").strip().lower() in ("1", "true", "yes")
         info = check_for_updates(force=force)
         return jsonify(info)
+
+    @app.route("/api/updater/status", methods=["GET"])
+    def api_updater_status():
+        """Return current host-side update execution status and log tail."""
+        return jsonify(get_update_apply_status(app.config["DATABASE"]))
+
+    @app.route("/api/updater/apply", methods=["POST"])
+    def api_updater_apply():
+        """Queue a host-side update request without exposing Docker socket to the container."""
+        payload = request.get_json(silent=True) or {}
+        force = str(payload.get("force") or "").strip().lower() in ("1", "true", "yes")
+        data, code = request_update_apply(app.config["DATABASE"], force=force)
+        return jsonify(data), code
 
     @app.route("/settings")
     def settings_page():

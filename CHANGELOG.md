@@ -5,6 +5,14 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
+## [0.5.0] - 2026-12-26
+
+### Ajouté
+- Déclenchement sécurisé de la mise à jour depuis l'interface web (`#modalAppUpdater`) sans exposer le socket Docker au conteneur :
+  - Routes `POST /api/updater/apply` (verrou anti-doublon, statut `202` / `409`) et `GET /api/updater/status` (état `idle` / `pending` / `running` / `ok` / `error`, détection du runner hôte et dernières lignes de log).
+  - Script hôte [`scripts/host_updater.sh`](scripts/host_updater.sh) (avec verrou `flock` et préservation des fichiers locaux non suivis) et exemples d'unités systemd (`webpymoney-updater.service`, `webpymoney-updater.path`).
+  - Bouton **Mettre à jour maintenant**, suivi de progression en direct et repli vers la commande manuelle `git pull --ff-only origin main && docker compose up -d --build` si le runner hôte est inactif.
+
 ## [0.4.1] - 2026-12-26
 
 ### Ajouté

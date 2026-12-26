@@ -1,0 +1,14 @@
+[Unit]
+Description=WebPyMoney Host Updater Watcher
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/billou/Téléchargements/Money/pymoney
+ExecStart=/bin/bash /home/billou/Téléchargements/Money/pymoney/scripts/host_updater.sh --daemon
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
