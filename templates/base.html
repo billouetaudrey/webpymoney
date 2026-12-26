@@ -272,6 +272,13 @@ tr.tx-pending:hover td, .tx-pending:hover {
           <button type="button" class="btn btn-outline-primary btn-sm d-none js-pwa-install-btn" title="Installer WebPyMoney sur l'appareil">
             <i class="bi bi-download me-1"></i><span class="d-none d-sm-inline">Installer l'app</span>
           </button>
+          <button type="button" id="appVersionBadgeBtn"
+            class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1 tabular-nums"
+            data-bs-toggle="modal" data-bs-target="#modalAppUpdater"
+            title="Version de WebPyMoney et vérification de mise à jour">
+            <span class="small fw-semibold">v{{ app_version }}</span>
+            <span id="appUpdateDot" class="badge text-bg-warning rounded-pill d-none">MAJ</span>
+          </button>
           <a href="{{ url_for('settings_page') }}" class="btn btn-outline-secondary btn-sm {% if request.endpoint == 'settings_page' %}active{% endif %}" title="Paramètres">
             <i class="bi bi-gear"></i>
           </a>
@@ -1626,6 +1633,165 @@ document.addEventListener("DOMContentLoaded", () => {
       const picker = e.target.closest("[data-freq-picker]");
       if (picker) syncPicker(picker, true);
     }
+  });
+})();
+</script>
+<!-- Modal: App Version & Updater -->
+<div class="modal fade" id="modalAppUpdater" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-repeat me-2 text-primary"></i>Mise à jour WebPyMoney</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="d-flex justify-content-between align-items-center mb-3 p-2 rounded border bg-body-tertiary">
+          <div>
+            <div class="small text-body-secondary">Version installée</div>
+            <div class="fw-bold tabular-nums" id="updaterCurrentVersion">v{{ app_version }}</div>
+          </div>
+          <div class="text-end">
+            <div class="small text-body-secondary">Dernière version</div>
+            <div class="fw-bold tabular-nums" id="updaterLatestVersion">—</div>
+          </div>
+        </div>
+
+        <div id="updaterStatusAlert" class="alert alert-secondary small py-2 mb-3">
+          Cliquez sur « Vérifier maintenant » pour interroger le dépôt distant.
+        </div>
+
+        <div id="updaterCommandBox" class="d-none">
+          <div class="small fw-medium mb-1">Commande de mise à jour (hôte Docker) :</div>
+          <div class="input-group input-group-sm">
+            <input type="text" class="form-control font-monospace" id="updaterCmdInput" readonly value="git pull && docker compose up -d --build">
+            <button type="button" class="btn btn-outline-secondary" id="updaterCopyCmdBtn" title="Copier la commande">
+              <i class="bi bi-clipboard"></i>
+            </button>
+          </div>
+          <div class="small text-success mt-1 d-none" id="updaterCopyFeedback">Commande copiée dans le presse-papiers.</div>
+        </div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <a href="https://github.com/billouetaudrey/webpymoney" target="_blank" rel="noopener" class="btn btn-sm btn-link text-decoration-none px-0">
+          <i class="bi bi-github me-1"></i>Dépôt GitHub
+        </a>
+        <button type="button" class="btn btn-primary btn-sm" id="updaterCheckNowBtn">
+          <span class="spinner-border spinner-border-sm me-1 d-none" id="updaterSpinner" role="status"></span>
+          <i class="bi bi-cloud-check me-1" id="updaterCheckIcon"></i>Vérifier maintenant
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const badgeBtn = document.getElementById("appVersionBadgeBtn");
+  const updateDot = document.getElementById("appUpdateDot");
+  const latestEl = document.getElementById("updaterLatestVersion");
+  const statusEl = document.getElementById("updaterStatusAlert");
+  const cmdBox = document.getElementById("updaterCommandBox");
+  const cmdInput = document.getElementById("updaterCmdInput");
+  const copyBtn = document.getElementById("updaterCopyCmdBtn");
+  const copyFeedback = document.getElementById("updaterCopyFeedback");
+  const checkBtn = document.getElementById("updaterCheckNowBtn");
+  const spinner = document.getElementById("updaterSpinner");
+  const checkIcon = document.getElementById("updaterCheckIcon");
+  const modalEl = document.getElementById("modalAppUpdater");
+
+  function renderUpdaterState(data) {
+    if (!data) return;
+    if (latestEl) latestEl.textContent = data.latest_version ? `v${data.latest_version}` : "—";
+    if (cmdInput && data.update_command) cmdInput.value = data.update_command;
+
+    if (data.update_available) {
+      if (updateDot) updateDot.classList.remove("d-none");
+      if (badgeBtn) {
+        badgeBtn.classList.remove("btn-outline-secondary");
+        badgeBtn.classList.add("btn-outline-warning");
+      }
+      if (statusEl) {
+        statusEl.className = "alert alert-warning small py-2 mb-3";
+        statusEl.innerHTML = `<i class="bi bi-stars me-1"></i>Nouvelle version disponible : <strong>v${data.latest_version}</strong> (vérifiée le ${data.checked_at || "—"}).`;
+      }
+      if (cmdBox) cmdBox.classList.remove("d-none");
+    } else if (data.status === "error") {
+      if (statusEl) {
+        statusEl.className = "alert alert-danger small py-2 mb-3";
+        statusEl.textContent = `Vérification impossible : ${data.error || "erreur réseau"}`;
+      }
+    } else {
+      if (updateDot) updateDot.classList.add("d-none");
+      if (badgeBtn) {
+        badgeBtn.classList.remove("btn-outline-warning");
+        badgeBtn.classList.add("btn-outline-secondary");
+      }
+      if (statusEl) {
+        statusEl.className = "alert alert-success small py-2 mb-3";
+        statusEl.innerHTML = `<i class="bi bi-check-circle me-1"></i>WebPyMoney est à jour (vérifié le ${data.checked_at || "—"}).`;
+      }
+      if (cmdBox) cmdBox.classList.remove("d-none");
+    }
+  }
+
+  async function runUpdateCheck(force = false) {
+    if (spinner) spinner.classList.remove("d-none");
+    if (checkIcon) checkIcon.classList.add("d-none");
+    if (checkBtn) checkBtn.disabled = true;
+    try {
+      const resp = await fetch(`/api/updater/check${force ? "?force=1" : ""}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      try {
+        sessionStorage.setItem("pymoney_updater_cache", JSON.stringify({ ts: Date.now(), data }));
+      } catch (_) {}
+      renderUpdaterState(data);
+    } catch (_) {
+    } finally {
+      if (spinner) spinner.classList.add("d-none");
+      if (checkIcon) checkIcon.classList.remove("d-none");
+      if (checkBtn) checkBtn.disabled = false;
+    }
+  }
+
+  if (checkBtn) {
+    checkBtn.addEventListener("click", () => runUpdateCheck(true));
+  }
+  if (copyBtn && cmdInput) {
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(cmdInput.value);
+        if (copyFeedback) {
+          copyFeedback.classList.remove("d-none");
+          setTimeout(() => copyFeedback.classList.add("d-none"), 2500);
+        }
+      } catch (_) {
+        cmdInput.select();
+      }
+    });
+  }
+  if (modalEl) {
+    modalEl.addEventListener("show.bs.modal", () => {
+      try {
+        const cached = JSON.parse(sessionStorage.getItem("pymoney_updater_cache") || "null");
+        if (cached && cached.data) {
+          renderUpdaterState(cached.data);
+          return;
+        }
+      } catch (_) {}
+      runUpdateCheck(false);
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    try {
+      const cached = JSON.parse(sessionStorage.getItem("pymoney_updater_cache") || "null");
+      if (cached && (Date.now() - cached.ts) < 600000 && cached.data) {
+        renderUpdaterState(cached.data);
+        return;
+      }
+    } catch (_) {}
+    setTimeout(() => runUpdateCheck(false), 1200);
   });
 })();
 </script>

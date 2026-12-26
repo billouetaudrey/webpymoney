@@ -61,6 +61,7 @@ from services.scheduler import (
     parse_iso_date,
     process_due_recurring, encode_frequency_spec, format_frequency_label, is_valid_frequency, monthly_equivalent_factor, parse_frequency_spec)
 from services import enablebanking_sync, woob_sync
+from services.updater import check_for_updates, get_app_version
 from services.backup_manager import (
     create_backup,
     ensure_daily_backup,
@@ -1231,6 +1232,7 @@ def create_app(db_path: str | None = None) -> Flask:
         today = date.today()
         nav_banks = sorted({(a.get("bank_name") or "").strip() or "Autres / Manuel" for a in accounts})
         return {
+            "app_version": get_app_version(),
             "nav_accounts": accounts,
             "nav_banks": nav_banks,
             "nav_categories": categories,
@@ -3865,6 +3867,13 @@ def create_app(db_path: str | None = None) -> Flask:
         except Exception as exc:
             flash(f"Erreur configuration Enable Banking : {exc}", "danger")
         return redirect(url_for("bank_connect", bank="revolut"))
+
+    @app.route("/api/updater/check", methods=["GET"])
+    def api_updater_check():
+        """Return current version and cached/fresh remote update check status."""
+        force = str(request.args.get("force") or "").strip().lower() in ("1", "true", "yes")
+        info = check_for_updates(force=force)
+        return jsonify(info)
 
     @app.route("/settings")
     def settings_page():

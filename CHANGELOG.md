@@ -5,6 +5,14 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
+## [0.4.0] - 2026-12-26
+
+### Ajouté
+- Fichier `VERSION` comme source de vérité du numéro de version de l'application (copié dans l'image Docker).
+- Affichage discret de la version actuelle (`v0.4.0`) dans l'en-tête de l'interface web (`templates/base.html`), compatible mobile et bureau.
+- Service de vérification de mise à jour (`services/updater.py`) avec cache mémoire (15 min), timeout court, gestion des erreurs réseau et endpoint `GET /api/updater/check`.
+- Modale de mise à jour (`#modalAppUpdater`) avec badge `MAJ` dans l'en-tête lorsqu'une version plus récente est disponible et bouton pour copier la commande Docker (`git pull && docker compose up -d --build`).
+
 ## [0.3.1] - 2026-12-26
 
 ### Modifié
