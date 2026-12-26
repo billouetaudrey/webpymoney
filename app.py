@@ -42,7 +42,12 @@ from database import (
 from services.ofx_importer import import_ofx_file
 from services.pdf_report import generate_financial_report_pdf
 from services.qif_importer import import_qif_file
-from services.reconciliation import merge_transactions_pair
+from services.reconciliation import (
+    evaluate_recurring_amount_deviation,
+    find_candidate_recurring_for_pending,
+    get_recurring_deviation_thresholds,
+    merge_transactions_pair,
+)
 from services.revolut_csv_importer import import_revolut_csv_file
 from services.recurring_io import (
     export_recurring_csv,
@@ -2259,6 +2264,8 @@ def create_app(db_path: str | None = None) -> Flask:
                     COALESCE(c.icon, 'bi-tag') AS category_icon,
                     COALESCE(c.type, 'expense') AS category_type,
                     r.payee AS recurring_payee,
+                    pr.payee AS pending_recurring_payee,
+                    pr.amount AS pending_recurring_amount,
                     COALESCE(t.is_unseen, 0) AS is_unseen,
                     (
                         SELECT pt.account_id
@@ -2282,6 +2289,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 JOIN accounts a ON a.id = t.account_id
                 LEFT JOIN categories c ON c.id = t.category_id
                 LEFT JOIN recurring_transactions r ON r.id = t.recurring_id
+                LEFT JOIN recurring_transactions pr ON pr.id = t.pending_recurring_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY {"ABS(t.amount) DESC, t.date DESC, t.id DESC" if duplicates else "t.date DESC, t.id DESC"}
                 LIMIT 500
@@ -2298,12 +2306,48 @@ def create_app(db_path: str | None = None) -> Flask:
                 )
 
             accounts = get_accounts_with_balances(conn, include_archived=False)
+            pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
+            today_iso = date.today().isoformat()
             other_acc_tokens = [
                 (int(a["id"]), a["name"].strip().lower())
                 for a in accounts
                 if len(a["name"].strip()) >= 2
             ]
             for tx in tx_list:
+                is_pending_or_upcoming = (
+                    (not tx.get("is_reconciled"))
+                    or (str(tx.get("date") or "")[:10] > today_iso)
+                    or str(tx.get("fitid") or "").startswith("pending_")
+                )
+                tx["is_pending_or_upcoming"] = is_pending_or_upcoming
+                tx["pending_deviation"] = None
+                tx["suggested_recurring_id"] = None
+                tx["suggested_recurring_payee"] = None
+                tx["suggested_recurring_amount"] = None
+                tx["suggested_deviation"] = None
+
+                if tx.get("pending_recurring_id") and tx.get("pending_recurring_amount") is not None:
+                    tx["pending_deviation"] = evaluate_recurring_amount_deviation(
+                        float(tx["amount"]),
+                        float(tx["pending_recurring_amount"]),
+                        pct_thresh,
+                        abs_thresh,
+                    )
+                elif is_pending_or_upcoming and not tx.get("recurring_id"):
+                    cand_rule, cand_dev = find_candidate_recurring_for_pending(
+                        conn,
+                        int(tx["account_id"]),
+                        str(tx["date"])[:10],
+                        float(tx["amount"]),
+                        payee=str(tx.get("payee") or ""),
+                        memo=str(tx.get("memo") or ""),
+                    )
+                    if cand_rule is not None and cand_dev is not None:
+                        tx["suggested_recurring_id"] = int(cand_rule["id"])
+                        tx["suggested_recurring_payee"] = cand_rule["payee"]
+                        tx["suggested_recurring_amount"] = round(float(cand_rule["amount"]), 2)
+                        tx["suggested_deviation"] = cand_dev
+
                 if tx.get("peer_account_id"):
                     tx["guessed_peer_account_id"] = tx["peer_account_id"]
                     continue
@@ -2878,9 +2922,14 @@ def create_app(db_path: str | None = None) -> Flask:
                 """
             ).fetchall()
 
+            pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
+
         scored: list[tuple[float, dict[str, Any]]] = []
+        tx_amt = float(tx["amount"])
         for rule in rules:
             score = _score_recurring_match(tx, rule)
+            rule_amt = float(rule["amount"])
+            dev = evaluate_recurring_amount_deviation(tx_amt, rule_amt, pct_thresh, abs_thresh)
             scored.append(
                 (
                     score,
@@ -2891,22 +2940,30 @@ def create_app(db_path: str | None = None) -> Flask:
                         "category_id": rule["category_id"],
                         "category_name": rule["category_name"],
                         "payee": rule["payee"],
-                        "amount": round(float(rule["amount"]), 2),
+                        "amount": round(rule_amt, 2),
                         "frequency": rule["frequency"],
                         "frequency_label": format_frequency_label(rule["frequency"]),
                         "next_due_date": rule["next_due_date"],
                         "next_due_date_fr": format_date_fr(rule["next_due_date"]),
                         "score": score,
+                        "deviation": dev,
                     },
                 )
             )
         scored.sort(key=lambda item: (-item[0], item[1]["next_due_date"]))
         options = [item[1] for item in scored]
-        recommended_id = options[0]["id"] if (options and options[0]["score"] >= 1.0) else None
+        pending_rec_id = int(tx["pending_recurring_id"]) if tx["pending_recurring_id"] is not None else None
+        recommended_id = pending_rec_id if (pending_rec_id and any(o["id"] == pending_rec_id for o in options)) else (
+            options[0]["id"] if (options and options[0]["score"] >= 1.0) else None
+        )
 
         tx_dt = parse_iso_date(tx["date"])
         default_next = advance_due_date(tx_dt, "monthly", anchor_day=tx_dt.day).isoformat()
-        tx_amt = float(tx["amount"])
+        is_pending_or_upcoming = (
+            (not tx["is_reconciled"])
+            or (str(tx["date"])[:10] > date.today().isoformat())
+            or str(tx["fitid"] or "").startswith("pending_")
+        )
 
         return jsonify(
             {
@@ -2922,9 +2979,13 @@ def create_app(db_path: str | None = None) -> Flask:
                     "memo": tx["memo"] or "",
                     "amount": round(tx_amt, 2),
                     "is_reconciled": bool(tx["is_reconciled"]),
+                    "recurring_id": int(tx["recurring_id"]) if tx["recurring_id"] is not None else None,
+                    "pending_recurring_id": pending_rec_id,
+                    "is_pending_or_upcoming": is_pending_or_upcoming,
                 },
                 "recurring_options": options,
                 "recommended_id": recommended_id,
+                "thresholds": {"pct": pct_thresh, "abs": abs_thresh},
                 "new_schedule": {
                     "account_id": int(tx["account_id"]),
                     "payee": tx["payee"],
@@ -2937,6 +2998,73 @@ def create_app(db_path: str | None = None) -> Flask:
                 },
             }
         )
+
+    @app.route("/transactions/<int:tx_id>/prelink", methods=["POST"])
+    def prelink_transaction_recurring(tx_id: int):
+        """Pre-link or unlink a pending/upcoming transaction to a recurring rule without advancing it."""
+        payload = request.get_json(silent=True) if request.is_json else request.form
+        if payload is None:
+            payload = {}
+        is_ajax = request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+        raw_rec_id = payload.get("recurring_id")
+        rec_id = _safe_int(raw_rec_id)
+
+        with db_session(app.config["DATABASE"]) as conn:
+            tx = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            if not tx:
+                if is_ajax:
+                    return jsonify({"ok": False, "error": "Opération introuvable"}), 404
+                flash("Opération introuvable.", "danger")
+                return _safe_redirect("transactions")
+
+            if rec_id is None:
+                conn.execute("UPDATE transactions SET pending_recurring_id = NULL WHERE id = ?", (tx_id,))
+                msg = "Pré-liaison retirée."
+                if is_ajax:
+                    return jsonify(
+                        {
+                            "ok": True,
+                            "id": tx_id,
+                            "pending_recurring_id": None,
+                            "pending_recurring_payee": None,
+                            "pending_recurring_amount": None,
+                            "deviation": None,
+                            "message": msg,
+                        }
+                    )
+                flash(msg, "info")
+                return _safe_redirect("transactions")
+
+            rule = conn.execute("SELECT * FROM recurring_transactions WHERE id = ?", (rec_id,)).fetchone()
+            if not rule:
+                if is_ajax:
+                    return jsonify({"ok": False, "error": "Mensualité sélectionnée introuvable."}), 400
+                flash("Mensualité sélectionnée introuvable.", "danger")
+                return _safe_redirect("transactions")
+
+            conn.execute("UPDATE transactions SET pending_recurring_id = ? WHERE id = ?", (rec_id, tx_id))
+            pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
+            dev = evaluate_recurring_amount_deviation(
+                float(tx["amount"]), float(rule["amount"]), pct_thresh, abs_thresh
+            )
+            msg = f"Opération pré-liée à la mensualité « {rule['payee']} » (sans avancer l'échéance)."
+            if dev["has_deviation"]:
+                msg += f" Attention : écart de {format_eur(dev['abs_diff'])} ({dev['pct_diff']} %)."
+
+        if is_ajax:
+            return jsonify(
+                {
+                    "ok": True,
+                    "id": tx_id,
+                    "pending_recurring_id": rec_id,
+                    "pending_recurring_payee": rule["payee"],
+                    "pending_recurring_amount": round(float(rule["amount"]), 2),
+                    "deviation": dev,
+                    "message": msg,
+                }
+            )
+        flash(msg, "warning" if dev["has_deviation"] else "success")
+        return _safe_redirect("transactions")
 
     @app.route("/transactions/<int:tx_id>/reconcile", methods=["POST"])
     def reconcile_transaction(tx_id: int):
@@ -2971,6 +3099,33 @@ def create_app(db_path: str | None = None) -> Flask:
                     flash("Mensualité sélectionnée introuvable.", "danger")
                     return _safe_redirect("transactions")
 
+                pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
+                dev = evaluate_recurring_amount_deviation(
+                    float(tx["amount"]), float(rule["amount"]), pct_thresh, abs_thresh
+                )
+                raw_confirm = payload.get("confirm_deviation")
+                confirm_dev = str(raw_confirm).strip().lower() in ("1", "true", "on", "yes") if raw_confirm is not None else False
+                if dev["has_deviation"] and not confirm_dev:
+                    err_msg = (
+                        f"Écart important détecté ({format_eur(float(tx['amount']))} vs "
+                        f"{format_eur(float(rule['amount']))} pour « {rule['payee']} », "
+                        f"soit {dev['pct_diff']} %). Confirmez l'écart ou utilisez la pré-liaison."
+                    )
+                    if is_ajax:
+                        return (
+                            jsonify(
+                                {
+                                    "ok": False,
+                                    "requires_confirmation": True,
+                                    "deviation": dev,
+                                    "error": err_msg,
+                                }
+                            ),
+                            409,
+                        )
+                    flash(err_msg, "warning")
+                    return _safe_redirect("transactions")
+
                 new_cat_id = tx["category_id"] if tx["category_id"] is not None else rule["category_id"]
                 set_rec_id = tx["recurring_id"]
                 if not set_rec_id:
@@ -2984,7 +3139,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 conn.execute(
                     """
                     UPDATE transactions
-                    SET is_reconciled = 1, category_id = ?, recurring_id = ?
+                    SET is_reconciled = 1, category_id = ?, recurring_id = ?, pending_recurring_id = NULL
                     WHERE id = ?
                     """,
                     (new_cat_id, set_rec_id, tx_id),
@@ -3072,7 +3227,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 conn.execute(
                     """
                     UPDATE transactions
-                    SET is_reconciled = 1, recurring_id = ?, category_id = ?
+                    SET is_reconciled = 1, recurring_id = ?, pending_recurring_id = NULL, category_id = ?
                     WHERE id = ?
                     """,
                     (new_rec_id, new_cat_id, tx_id),
@@ -3684,14 +3839,26 @@ def create_app(db_path: str | None = None) -> Flask:
             telegram_settings = get_telegram_settings(conn)
             backups = list_backups(app.config["DATABASE"])
             backup_settings = get_backup_settings(conn)
+            pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
         return render_template(
             "settings.html",
             accounts=accounts,
             telegram_settings=telegram_settings,
             backups=backups,
             backup_settings=backup_settings,
+            reconciliation_settings={"pct": pct_thresh, "abs": abs_thresh},
             woob_version=woob_sync.get_woob_version(),
         )
+
+    @app.route("/settings/reconciliation", methods=["POST"])
+    def save_reconciliation_settings_route():
+        pct_val = max(0.0, _safe_float(request.form.get("recurring_deviation_pct"), 25.0))
+        abs_val = max(0.0, _safe_float(request.form.get("recurring_deviation_abs"), 20.0))
+        with db_session(app.config["DATABASE"]) as conn:
+            set_app_setting(conn, "recurring_deviation_pct", pct_val)
+            set_app_setting(conn, "recurring_deviation_abs", abs_val)
+        flash("Seuils de tolérance des mensualités enregistrés.", "success")
+        return redirect(url_for("settings_page"))
 
     @app.route("/settings/telegram", methods=["POST"])
     def save_telegram_settings_route():

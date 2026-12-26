@@ -181,7 +181,7 @@
               data-fitid="{{ tx.fitid or '' }}"
               data-amount="{{ tx.amount | eur(true) }}">
           </td>
-          <td class="tx-reconcile-cell text-nowrap" data-tx-id="{{ tx.id }}" data-recurring-id="{% if tx.recurring_id %}{{ tx.recurring_id }}{% endif %}">
+          <td class="tx-reconcile-cell text-nowrap" data-tx-id="{{ tx.id }}" data-recurring-id="{% if tx.recurring_id %}{{ tx.recurring_id }}{% endif %}" data-pending-recurring-id="{% if tx.pending_recurring_id %}{{ tx.pending_recurring_id }}{% endif %}">
             {% if tx.is_reconciled %}
               <button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold fst-normal reconcile-badge-btn" data-tx-id="{{ tx.id }}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>
             {% else %}
@@ -189,8 +189,15 @@
             {% endif %}
             {% if tx.recurring_id %}
               <span class="badge rounded-pill text-bg-info ms-1 fst-normal tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>
+            {% elif tx.pending_recurring_id %}
+              {% if tx.pending_deviation and tx.pending_deviation.has_deviation %}
+                <span class="badge rounded-pill text-bg-warning ms-1 fst-normal tx-prelinked-badge" title="Pré-liée à « {{ tx.pending_recurring_payee }} » ({{ tx.pending_recurring_amount | eur(true) }}) — écart de {{ tx.pending_deviation.pct_diff }} %"><i class="bi bi-exclamation-triangle-fill me-1"></i>Pré-lié</span>
+              {% else %}
+                <span class="badge rounded-pill text-bg-info bg-opacity-75 ms-1 fst-normal tx-prelinked-badge" title="Pré-liée à « {{ tx.pending_recurring_payee }} » ({{ tx.pending_recurring_amount | eur(true) }})"><i class="bi bi-hourglass-split me-1"></i>Pré-lié</span>
+              {% endif %}
+              <button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="{{ tx.id }}" title="Modifier la pré-liaison ou rapprocher"><i class="bi bi-link-45deg"></i></button>
             {% else %}
-              <button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="{{ tx.id }}" title="Lier à une mensualité connue"><i class="bi bi-link-45deg me-1"></i>Lier</button>
+              <button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="{{ tx.id }}" title="Lier ou pré-lier à une mensualité connue"><i class="bi bi-link-45deg me-1"></i>Lier</button>
             {% endif %}
           </td>
           <td class="text-nowrap small tabular-nums">{{ tx.date | date_fr }}</td>
@@ -203,6 +210,20 @@
             {% endif %}
             {% if tx.recurring_id %}
               <span class="badge text-bg-info bg-opacity-75 me-1 tx-rec-badge" title="Opération liée à une mensualité"><i class="bi bi-arrow-repeat me-1"></i>Mensualité</span>
+            {% elif tx.pending_recurring_id %}
+              <span class="badge {% if tx.pending_deviation and tx.pending_deviation.has_deviation %}text-bg-warning{% else %}text-bg-info bg-opacity-50 text-info-emphasis{% endif %} me-1 tx-rec-badge" title="Mensualité pré-liée (non comptabilisée)">
+                <i class="bi bi-hourglass-split me-1"></i>Pré-liée : {{ tx.pending_recurring_payee }}
+                {% if tx.pending_deviation and tx.pending_deviation.has_deviation %}
+                  · Écart {{ tx.pending_deviation.pct_diff }} % (hab. {{ tx.pending_recurring_amount | eur(true) }})
+                {% endif %}
+              </span>
+            {% elif tx.suggested_recurring_id %}
+              <span class="badge {% if tx.suggested_deviation and tx.suggested_deviation.has_deviation %}text-bg-warning bg-opacity-75{% else %}text-bg-light border text-body{% endif %} me-1 tx-rec-badge" title="Mensualité candidate détectée automatiquement">
+                <i class="bi {% if tx.suggested_deviation and tx.suggested_deviation.has_deviation %}bi-exclamation-triangle-fill{% else %}bi-lightbulb{% endif %} me-1"></i>Candidate : {{ tx.suggested_recurring_payee }}
+                {% if tx.suggested_deviation and tx.suggested_deviation.has_deviation %}
+                  (écart {{ tx.suggested_deviation.pct_diff }} % vs {{ tx.suggested_recurring_amount | eur(true) }})
+                {% endif %}
+              </span>
             {% endif %}
             {% if tx.memo %}
               <small class="text-body-secondary d-inline-block">{{ tx.memo }}</small>
@@ -587,14 +608,37 @@
             Aucune mensualité active configurée pour le moment.
           </div>
           <div id="recExistingControls" class="row g-2 align-items-center">
-            <div class="col-md-8">
+            <div class="col-md-7">
               <select id="recExistingSelect" class="form-select form-select-sm"></select>
               <small class="text-body-secondary d-block mt-1" id="recExistingHint"></small>
             </div>
-            <div class="col-md-4 text-md-end">
-              <button type="button" id="recExistingSubmitBtn" class="btn btn-primary btn-sm w-100">
+            <div class="col-md-5 d-flex flex-wrap gap-1 justify-content-md-end">
+              <button type="button" id="recPrelinkBtn" class="btn btn-outline-info btn-sm d-none" title="Pré-lier sans marquer rapprochée ni avancer l'échéance">
+                <i class="bi bi-hourglass-split me-1"></i>Pré-lier
+              </button>
+              <button type="button" id="recUnprelinkBtn" class="btn btn-outline-secondary btn-sm d-none" title="Retirer la pré-liaison">
+                <i class="bi bi-x-circle me-1"></i>Retirer
+              </button>
+              <button type="button" id="recExistingSubmitBtn" class="btn btn-primary btn-sm">
                 <i class="bi bi-link-45deg me-1"></i>Rapprocher &amp; avancer
               </button>
+            </div>
+            <div class="col-12 d-none" id="recDeviationAlert">
+              <div class="alert alert-warning small py-2 mb-0">
+                <div class="d-flex align-items-start gap-2">
+                  <i class="bi bi-exclamation-triangle-fill mt-1"></i>
+                  <div>
+                    <div class="fw-semibold">Écart de montant important détecté</div>
+                    <div id="recDeviationText"></div>
+                    <div class="form-check mt-1">
+                      <input class="form-check-input" type="checkbox" id="recConfirmDeviationCheck">
+                      <label class="form-check-label fw-medium" for="recConfirmDeviationCheck">
+                        Confirmer le rapprochement définitif malgré cet écart
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -800,10 +844,31 @@
     const recExistingHint = document.getElementById("recExistingHint");
     const recExistingControls = document.getElementById("recExistingControls");
     const recExistingEmpty = document.getElementById("recExistingEmpty");
+    const recPrelinkBtn = document.getElementById("recPrelinkBtn");
+    const recUnprelinkBtn = document.getElementById("recUnprelinkBtn");
+    const recDeviationAlert = document.getElementById("recDeviationAlert");
+    const recDeviationText = document.getElementById("recDeviationText");
+    const recConfirmDeviationCheck = document.getElementById("recConfirmDeviationCheck");
     const recNewFreqEl = document.getElementById("recNewFrequency");
     const recNewNextDateEl = document.getElementById("recNewNextDate");
     let activeRecTxId = null;
+    let activeRecOptionsMap = new Map();
+    let activeRecTxMeta = null;
     let recNewDateEdited = false;
+
+    function updateRecDeviationUI() {
+      if (!recDeviationAlert || !recExistingSelect) return;
+      const opt = activeRecOptionsMap.get(String(recExistingSelect.value));
+      if (opt && opt.deviation && opt.deviation.has_deviation) {
+        const d = opt.deviation;
+        const sign = d.diff_amount > 0 ? "+" : "";
+        recDeviationText.textContent = `Opération : ${formatEurClient(d.tx_amount)} vs mensualité « ${opt.payee} » : ${formatEurClient(d.rule_amount)} (${sign}${formatEurClient(d.diff_amount)} / ${d.pct_diff} %).`;
+        recDeviationAlert.classList.remove("d-none");
+      } else {
+        recDeviationAlert.classList.add("d-none");
+      }
+      if (recConfirmDeviationCheck) recConfirmDeviationCheck.checked = false;
+    }
 
     function formatEurClient(val) {
       const n = Number(val || 0);
@@ -815,8 +880,19 @@
       const cell = document.querySelector(`.tx-reconcile-cell[data-tx-id="${txId}"]`);
       if (cell) {
         if (catInfo && Object.prototype.hasOwnProperty.call(catInfo, "recurring_id")) cell.dataset.recurringId = catInfo.recurring_id ? String(catInfo.recurring_id) : "";
+        if (catInfo && Object.prototype.hasOwnProperty.call(catInfo, "pending_recurring_id")) cell.dataset.pendingRecurringId = catInfo.pending_recurring_id ? String(catInfo.pending_recurring_id) : "";
         const b = isReconciled ? `<button type="button" class="btn btn-sm btn-success rounded-pill px-2 py-0 fw-semibold fst-normal reconcile-badge-btn" data-tx-id="${txId}" title="Opération rapprochée (cliquer pour annuler)"><i class="bi bi-check-circle-fill me-1"></i>Rapproché</button>` : `<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-0 fst-normal reconcile-open-btn" data-tx-id="${txId}" title="Rapprocher cette opération">Rapprocher</button>`;
-        const l = cell.dataset.recurringId ? `<span class="badge rounded-pill text-bg-info ms-1 fst-normal tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>` : `<button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="${txId}" title="Lier à une mensualité connue"><i class="bi bi-link-45deg me-1"></i>Lier</button>`;
+        let l = "";
+        if (cell.dataset.recurringId) {
+          l = `<span class="badge rounded-pill text-bg-info ms-1 fst-normal tx-linked-badge" title="Opération liée à une mensualité"><i class="bi bi-link-45deg me-1"></i>Lié</span>`;
+        } else if (cell.dataset.pendingRecurringId) {
+          const hasDev = Boolean(catInfo && catInfo.deviation && catInfo.deviation.has_deviation);
+          const cls = hasDev ? "text-bg-warning" : "text-bg-info bg-opacity-75";
+          const icon = hasDev ? "bi-exclamation-triangle-fill" : "bi-hourglass-split";
+          l = `<span class="badge rounded-pill ${cls} ms-1 fst-normal tx-prelinked-badge" title="Opération pré-liée à une mensualité"><i class="bi ${icon} me-1"></i>Pré-lié</span><button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="${txId}" title="Modifier la pré-liaison ou rapprocher"><i class="bi bi-link-45deg"></i></button>`;
+        } else {
+          l = `<button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-0 ms-1 fst-normal reconcile-link-btn" data-tx-id="${txId}" title="Lier ou pré-lier à une mensualité connue"><i class="bi bi-link-45deg me-1"></i>Lier</button>`;
+        }
         cell.innerHTML = b + l;
       }
       const r = document.querySelector(`tr[data-tx-row-id="${txId}"]`);
@@ -918,25 +994,33 @@
           amtEl.className = `fs-5 fw-bold tabular-nums ${tx.amount >= 0 ? "text-success" : "text-danger"}`;
 
           recExistingSelect.innerHTML = "";
+          activeRecOptionsMap = new Map();
+          activeRecTxMeta = tx;
           if (data.recurring_options && data.recurring_options.length > 0) {
             recExistingEmpty.classList.add("d-none");
             recExistingControls.classList.remove("d-none");
             data.recurring_options.forEach((opt) => {
+              activeRecOptionsMap.set(String(opt.id), opt);
               const option = document.createElement("option");
               option.value = opt.id;
               const prefix = opt.id === data.recommended_id ? "★ " : "";
-              option.textContent = `${prefix}${opt.payee} · ${formatEurClient(opt.amount)} · Éch. ${opt.next_due_date_fr} (${opt.account_name})`;
+              const devTag = opt.deviation && opt.deviation.has_deviation ? ` [⚠️ Écart ${opt.deviation.pct_diff}%]` : "";
+              option.textContent = `${prefix}${opt.payee} · ${formatEurClient(opt.amount)} · Éch. ${opt.next_due_date_fr} (${opt.account_name})${devTag}`;
               recExistingSelect.appendChild(option);
             });
             if (data.recommended_id) {
               recExistingSelect.value = String(data.recommended_id);
-              recExistingHint.textContent = "Suggestion automatique selon le libellé et le montant.";
+              recExistingHint.textContent = tx.pending_recurring_id ? "Mensualité actuellement pré-liée à cette opération." : "Suggestion automatique selon le libellé et le montant.";
             } else {
-              recExistingHint.textContent = "Sélectionnez la mensualité correspondante (sa prochaine échéance sera avancée).";
+              recExistingHint.textContent = "Sélectionnez la mensualité correspondante (ou utilisez Pré-lier sans avancer l'échéance).";
             }
+            if (recPrelinkBtn) recPrelinkBtn.classList.toggle("d-none", !tx.is_pending_or_upcoming);
+            if (recUnprelinkBtn) recUnprelinkBtn.classList.toggle("d-none", !tx.pending_recurring_id);
+            updateRecDeviationUI();
           } else {
             recExistingEmpty.classList.remove("d-none");
             recExistingControls.classList.add("d-none");
+            if (recDeviationAlert) recDeviationAlert.classList.add("d-none");
           }
 
           document.getElementById("recNewSign").value = ns.tx_sign;
@@ -963,11 +1047,65 @@
       }
     });
 
+    if (recExistingSelect) {
+      recExistingSelect.addEventListener("change", updateRecDeviationUI);
+    }
+
+    async function submitPrelink(recurringId) {
+      if (!activeRecTxId) return;
+      if (recModalErr) recModalErr.classList.add("d-none");
+      try {
+        const resp = await fetch(`/transactions/${activeRecTxId}/prelink`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+          body: JSON.stringify({ recurring_id: recurringId })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          if (recModalErr) {
+            recModalErr.textContent = data.error || "Impossible de mettre à jour la pré-liaison.";
+            recModalErr.classList.remove("d-none");
+          }
+          return;
+        }
+        setRowReconciledUI(activeRecTxId, Boolean(activeRecTxMeta && activeRecTxMeta.is_reconciled), data);
+        if (modalRecEl) bootstrap.Modal.getOrCreateInstance(modalRecEl).hide();
+        window.location.reload();
+      } catch (err) {
+        if (recModalErr) {
+          recModalErr.textContent = String(err);
+          recModalErr.classList.remove("d-none");
+        }
+      }
+    }
+
+    if (recPrelinkBtn) {
+      recPrelinkBtn.addEventListener("click", () => {
+        if (!recExistingSelect.value) return;
+        submitPrelink(recExistingSelect.value);
+      });
+    }
+    if (recUnprelinkBtn) {
+      recUnprelinkBtn.addEventListener("click", () => submitPrelink(null));
+    }
+
     const recExistingSubmitBtn = document.getElementById("recExistingSubmitBtn");
     if (recExistingSubmitBtn) {
       recExistingSubmitBtn.addEventListener("click", () => {
         if (!recExistingSelect.value) return;
-        submitReconcile("existing", { recurring_id: recExistingSelect.value });
+        const opt = activeRecOptionsMap.get(String(recExistingSelect.value));
+        const hasDev = Boolean(opt && opt.deviation && opt.deviation.has_deviation);
+        if (hasDev && recConfirmDeviationCheck && !recConfirmDeviationCheck.checked) {
+          if (recModalErr) {
+            recModalErr.textContent = "Cochez la confirmation d'écart important ou utilisez le bouton « Pré-lier ».";
+            recModalErr.classList.remove("d-none");
+          }
+          return;
+        }
+        submitReconcile("existing", {
+          recurring_id: recExistingSelect.value,
+          confirm_deviation: Boolean(recConfirmDeviationCheck && recConfirmDeviationCheck.checked)
+        });
       });
     }
 

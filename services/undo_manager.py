@@ -71,6 +71,9 @@ def _restore_transaction_row(conn: sqlite3.Connection, row_data: dict[str, Any])
     if clean.get("recurring_id") is not None:
         if not conn.execute("SELECT 1 FROM recurring_transactions WHERE id = ?", (clean["recurring_id"],)).fetchone():
             clean["recurring_id"] = None
+    if clean.get("pending_recurring_id") is not None:
+        if not conn.execute("SELECT 1 FROM recurring_transactions WHERE id = ?", (clean["pending_recurring_id"],)).fetchone():
+            clean["pending_recurring_id"] = None
 
     cols = list(clean.keys())
     placeholders = ", ".join("?" for _ in cols)

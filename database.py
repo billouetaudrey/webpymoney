@@ -132,6 +132,7 @@ def init_db(db_path: str | None = None) -> None:
                 account_id INTEGER NOT NULL,
                 category_id INTEGER,
                 recurring_id INTEGER,
+                pending_recurring_id INTEGER,
                 transfer_group_id TEXT,
                 date TEXT NOT NULL,
                 payee TEXT NOT NULL,
@@ -146,7 +147,8 @@ def init_db(db_path: str | None = None) -> None:
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
                 FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
-                FOREIGN KEY (recurring_id) REFERENCES recurring_transactions(id) ON DELETE SET NULL
+                FOREIGN KEY (recurring_id) REFERENCES recurring_transactions(id) ON DELETE SET NULL,
+                FOREIGN KEY (pending_recurring_id) REFERENCES recurring_transactions(id) ON DELETE SET NULL
             );
 
             CREATE TABLE IF NOT EXISTS ofx_imports (
@@ -236,6 +238,13 @@ def init_db(db_path: str | None = None) -> None:
             conn.execute("ALTER TABLE transactions ADD COLUMN is_transfer INTEGER NOT NULL DEFAULT 0")
         if "is_unseen" not in tx_cols:
             conn.execute("ALTER TABLE transactions ADD COLUMN is_unseen INTEGER NOT NULL DEFAULT 0")
+        if "pending_recurring_id" not in tx_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN pending_recurring_id INTEGER REFERENCES recurring_transactions(id) ON DELETE SET NULL"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_transactions_pending_recurring ON transactions(pending_recurring_id)"
+        )
 
         # Non-destructive column migration on existing recurring_transactions table
         rec_cols = {

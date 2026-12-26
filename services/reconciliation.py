@@ -11,11 +11,132 @@ from typing import Any
 
 from database import (
     get_accounts_with_balances,
+    get_app_setting,
     is_internal_transfer_label,
     is_transfer_category,
     match_category_by_text,
 )
 from services.scheduler import advance_due_date, parse_iso_date, previous_due_date
+
+DEFAULT_RECURRING_DEVIATION_PCT = 25.0
+DEFAULT_RECURRING_DEVIATION_ABS = 20.0
+
+
+def get_recurring_deviation_thresholds(conn: sqlite3.Connection) -> tuple[float, float]:
+    """Return configurable (pct_threshold, abs_threshold) for recurring amount deviation guards."""
+    raw_pct = get_app_setting(conn, "recurring_deviation_pct", DEFAULT_RECURRING_DEVIATION_PCT)
+    raw_abs = get_app_setting(conn, "recurring_deviation_abs", DEFAULT_RECURRING_DEVIATION_ABS)
+    try:
+        pct = max(0.0, float(raw_pct))
+    except (TypeError, ValueError):
+        pct = DEFAULT_RECURRING_DEVIATION_PCT
+    try:
+        abs_val = max(0.0, float(raw_abs))
+    except (TypeError, ValueError):
+        abs_val = DEFAULT_RECURRING_DEVIATION_ABS
+    return pct, abs_val
+
+
+def evaluate_recurring_amount_deviation(
+    tx_amount: float,
+    rule_amount: float,
+    pct_threshold: float = DEFAULT_RECURRING_DEVIATION_PCT,
+    abs_threshold: float = DEFAULT_RECURRING_DEVIATION_ABS,
+) -> dict[str, Any]:
+    """Evaluate amount deviation between a transaction and a recurring rule."""
+    tx_val = float(tx_amount)
+    rule_val = float(rule_amount)
+    abs_tx = abs(tx_val)
+    abs_rule = abs(rule_val)
+    sign_mismatch = (tx_val >= 0) != (rule_val >= 0)
+    abs_diff = abs(abs_tx - abs_rule)
+    if abs_rule > 0.005:
+        pct_diff = (abs_diff / abs_rule) * 100.0
+    else:
+        pct_diff = 100.0 if abs_diff > 0.005 else 0.0
+
+    if sign_mismatch:
+        has_deviation = True
+    elif abs_threshold <= 0.0 and pct_threshold <= 0.0:
+        has_deviation = abs_diff > 0.005
+    else:
+        has_deviation = abs_diff > abs_threshold and pct_diff > pct_threshold
+
+    return {
+        "has_deviation": has_deviation,
+        "sign_mismatch": sign_mismatch,
+        "tx_amount": round(tx_val, 2),
+        "rule_amount": round(rule_val, 2),
+        "diff_amount": round(abs_tx - abs_rule, 2),
+        "abs_diff": round(abs_diff, 2),
+        "pct_diff": round(pct_diff, 1),
+    }
+
+
+def find_candidate_recurring_for_pending(
+    conn: sqlite3.Connection,
+    account_id: int,
+    tx_date_str: str,
+    amount: float,
+    payee: str = "",
+    memo: str = "",
+    pending_recurring_id: int | None = None,
+) -> tuple[sqlite3.Row | None, dict[str, Any] | None]:
+    """Find a pre-linked or candidate recurring rule for a pending/upcoming transaction and its deviation."""
+    pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
+
+    if pending_recurring_id is not None:
+        rule = conn.execute(
+            """
+            SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
+                   start_date, end_date, next_due_date
+            FROM recurring_transactions
+            WHERE id = ?
+            """,
+            (pending_recurring_id,),
+        ).fetchone()
+        if rule is not None:
+            dev = evaluate_recurring_amount_deviation(
+                amount, float(rule["amount"]), pct_thresh, abs_thresh
+            )
+            return rule, dev
+
+    sign_clause = "amount >= 0" if float(amount) >= 0 else "amount < 0"
+    rows = conn.execute(
+        f"""
+        SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
+               start_date, end_date, next_due_date,
+               ABS(julianday(next_due_date) - julianday(?)) AS day_gap
+        FROM recurring_transactions
+        WHERE account_id = ?
+          AND is_active = 1
+          AND {sign_clause}
+        ORDER BY day_gap ASC, id ASC
+        """,
+        (tx_date_str, account_id),
+    ).fetchall()
+
+    best_score = -1.0
+    best_rule: sqlite3.Row | None = None
+    for r in rows:
+        sim = _payee_similarity(payee, memo, r["payee"])
+        if sim < 0.72:
+            continue
+        day_gap = float(r["day_gap"] or 0.0)
+        if day_gap > 35.0:
+            continue
+        score = sim * 2.0 - day_gap * 0.02
+        if score > best_score:
+            best_score = score
+            best_rule = r
+
+    if best_rule is None:
+        return None, None
+
+    dev = evaluate_recurring_amount_deviation(
+        amount, float(best_rule["amount"]), pct_thresh, abs_thresh
+    )
+    return best_rule, dev
 
 
 @dataclass
@@ -316,7 +437,7 @@ def process_imported_bank_transaction(
         # 1) Match an existing unreconciled pending transaction (manual, recurring, or Woob pending_)
         candidates = conn.execute(
             """
-            SELECT id, date, payee, memo, amount, category_id, fitid, source, recurring_id
+            SELECT id, date, payee, memo, amount, category_id, fitid, source, recurring_id, pending_recurring_id
             FROM transactions
             WHERE account_id = ?
               AND is_reconciled = 0
@@ -335,6 +456,7 @@ def process_imported_bank_transaction(
             final_payee = cand_payee or clean_payee
             final_cat = cand["category_id"]
             cand_rec_id = cand["recurring_id"]
+            cand_pending_rec_id = cand["pending_recurring_id"]
             advanced_recurring = False
             matched_rule_payee: str | None = None
 
@@ -346,8 +468,39 @@ def process_imported_bank_transaction(
                 if rec_row:
                     matched_rule_payee = str(rec_row["payee"] or "").strip() or final_payee
 
-            # If a pending row has no recurring_id yet, check coherent active recurring rule
-            if cand_rec_id is None:
+            # If a pending row has a pre-linked recurring_id, promote it only if within deviation tolerance
+            if cand_rec_id is None and cand_pending_rec_id is not None:
+                pre_rule = conn.execute(
+                    """
+                    SELECT id, category_id, payee, memo, amount, frequency, day_of_month,
+                           start_date, end_date, next_due_date
+                    FROM recurring_transactions
+                    WHERE id = ? AND is_active = 1
+                    """,
+                    (cand_pending_rec_id,),
+                ).fetchone()
+                if pre_rule is not None:
+                    pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
+                    dev = evaluate_recurring_amount_deviation(
+                        amount, float(pre_rule["amount"]), pct_thresh, abs_thresh
+                    )
+                    if not dev["has_deviation"]:
+                        final_payee = (pre_rule["payee"] or "").strip() or final_payee
+                        matched_rule_payee = (pre_rule["payee"] or "").strip() or final_payee
+                        if final_cat is None:
+                            final_cat = pre_rule["category_id"]
+                        conflict = conn.execute(
+                            "SELECT 1 FROM transactions WHERE recurring_id = ? AND date = ? AND id != ? LIMIT 1",
+                            (pre_rule["id"], tx_date_str, cand["id"]),
+                        ).fetchone()
+                        if not conflict:
+                            cand_rec_id = pre_rule["id"]
+                        cand_pending_rec_id = None
+                        _advance_recurring_rule(conn, pre_rule, tx_date_str)
+                        advanced_recurring = True
+
+            # If a pending row still has no recurring_id (and wasn't held by a pre-link deviation), check coherent active recurring rule
+            if cand_rec_id is None and cand_pending_rec_id is None:
                 rule = _find_matching_recurring_rule(
                     conn, account_id, tx_date_str, amount, payee=clean_payee, memo=clean_memo
                 )
@@ -382,7 +535,7 @@ def process_imported_bank_transaction(
                 """
                 UPDATE transactions
                 SET fitid = ?, date = ?, memo = ?, payee = ?, category_id = ?,
-                    recurring_id = ?, is_reconciled = 1, is_transfer = ?, is_unseen = 1
+                    recurring_id = ?, pending_recurring_id = ?, is_reconciled = 1, is_transfer = ?, is_unseen = 1
                 WHERE id = ?
                 """,
                 (
@@ -392,6 +545,7 @@ def process_imported_bank_transaction(
                     final_payee,
                     final_cat,
                     cand_rec_id,
+                    None if cand_rec_id is not None else cand_pending_rec_id,
                     tx_is_transfer,
                     cand["id"],
                 ),
@@ -560,6 +714,13 @@ def merge_transactions_pair(
         if primary["recurring_id"] is not None
         else secondary["recurring_id"]
     )
+    candidate_pending_rec_id = (
+        primary["pending_recurring_id"]
+        if primary["pending_recurring_id"] is not None
+        else secondary["pending_recurring_id"]
+    )
+    if candidate_rec_id is not None:
+        candidate_pending_rec_id = None
 
     # Delete the duplicate row first so unique indexes on (account_id, fitid) and (recurring_id, date) never conflict
     conn.execute("DELETE FROM transactions WHERE id = ?", (secondary["id"],))
@@ -576,7 +737,7 @@ def merge_transactions_pair(
         """
         UPDATE transactions
         SET date = ?, payee = ?, memo = ?, category_id = ?, recurring_id = ?,
-            fitid = ?, is_reconciled = 1
+            pending_recurring_id = ?, fitid = ?, is_reconciled = 1
         WHERE id = ?
         """,
         (
@@ -585,6 +746,7 @@ def merge_transactions_pair(
             final_memo,
             final_category_id,
             candidate_rec_id,
+            candidate_pending_rec_id,
             final_fitid,
             primary["id"],
         ),

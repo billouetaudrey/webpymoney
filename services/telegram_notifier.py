@@ -12,6 +12,7 @@ from typing import Any
 import requests
 
 from database import get_accounts_with_balances, get_app_setting, set_app_setting
+from services.reconciliation import find_candidate_recurring_for_pending
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
 TELEGRAM_MAX_LEN = 4000
@@ -259,19 +260,39 @@ def build_sync_notification_text(
             conds.append('COALESCE(is_pending, 0) = 1')
         where_extra = '(' + ' OR '.join(conds) + ')'
         order_col = 'id DESC' if 'id' in cols else 'rowid DESC'
+        memo_expr = 'memo' if 'memo' in cols else "''"
+        pre_rec_expr = 'pending_recurring_id' if 'pending_recurring_id' in cols else 'NULL'
         p_rows = conn.execute(
-            f'SELECT account_id, date, payee, amount FROM transactions '
+            f'SELECT account_id, date, payee, amount, {memo_expr}, {pre_rec_expr} FROM transactions '
             f'WHERE account_id IN ({ph}) AND {where_extra} ORDER BY date ASC, {order_col} LIMIT 15',
             (*acc_ids, today_iso),
         ).fetchall()
         for r in p_rows:
             aid = int(r[0])
+            d_str = str(r[1] or '')[:10]
+            payee_str = str(r[2] or 'Operation en attente').strip()
+            amt_val = float(r[3] or 0.0)
+            memo_str = str(r[4] or '').strip()
+            pre_rec_id = int(r[5]) if r[5] is not None else None
+            cand_rule, cand_dev = find_candidate_recurring_for_pending(
+                conn,
+                aid,
+                d_str or today_iso,
+                amt_val,
+                payee=payee_str,
+                memo=memo_str,
+                pending_recurring_id=pre_rec_id,
+            )
             pending_txs.append({
                 'account_id': aid,
                 'account_name': acc_names.get(aid, ''),
-                'date': str(r[1] or '')[:10],
-                'payee': str(r[2] or 'Operation en attente').strip(),
-                'amount': float(r[3] or 0.0),
+                'date': d_str,
+                'payee': payee_str,
+                'amount': amt_val,
+                'candidate_payee': str(cand_rule['payee'] or '').strip() if cand_rule is not None else '',
+                'candidate_amount': float(cand_rule['amount']) if cand_rule is not None else None,
+                'is_prelinked': pre_rec_id is not None and cand_rule is not None,
+                'deviation': cand_dev,
             })
     if pending_txs and 'upcoming_entries' in locals() and not upcoming_entries:
         by_acc: dict[int, list[float]] = {}
@@ -462,7 +483,24 @@ def build_sync_notification_text(
             if show_p_acc and t['account_name']:
                 parts.append(f"<i>{html.escape(t['account_name'])}</i>")
             payee = html.escape(t['payee'][:56])
-            p_cards.append(' \u00b7 '.join(parts) + '\n' + payee)
+            card_lines = [' \u00b7 '.join(parts) + '\n' + payee]
+            cand_payee = str(t.get('candidate_payee') or '').strip()
+            if cand_payee:
+                dev = t.get('deviation') or {}
+                label_kind = 'Pr\u00e9-li\u00e9e' if t.get('is_prelinked') else 'Candidate'
+                if dev.get('has_deviation'):
+                    diff_str = _fmt_eur_tg(float(dev.get('diff_amount') or 0.0), signed=True)
+                    pct_str = f"{float(dev.get('pct_diff') or 0.0):.0f}%"
+                    rule_amt_str = _fmt_eur_tg(abs(float(t.get('candidate_amount') or 0.0)), signed=False)
+                    card_lines.append(
+                        f"\u26a0\ufe0f <i>{label_kind} : {html.escape(cand_payee[:32])} "
+                        f"(\u00e9cart {html.escape(diff_str)} / {pct_str} vs {html.escape(rule_amt_str)})</i>"
+                    )
+                else:
+                    card_lines.append(
+                        f"\U0001f504 <i>{label_kind} : {html.escape(cand_payee[:32])}</i>"
+                    )
+            p_cards.append('\n'.join(card_lines))
         lines.append('<blockquote>' + '\n\n'.join(p_cards) + '</blockquote>')
     base_text = "\n".join(lines)
     if not detail_entries:

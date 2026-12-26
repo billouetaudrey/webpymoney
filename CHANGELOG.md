@@ -5,9 +5,14 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
-## [Unreleased] - 2026-12-26
+## [0.3.0] - 2026-12-26
 
-### Modifie
+### Ajouté
+- Pré-liaison des opérations en attente / à venir vers une mensualité (`transactions.pending_recurring_id`) sans avancer prématurément l'échéance tant que l'opération n'est pas comptabilisée.
+- Garde-fou d'écart de montant sur mensualités (seuils relatif `%` et absolu `€` configurables dans `/settings`) : blocage du rapprochement automatique en cas d'écart important, alerte visuelle et confirmation explicite dans la modale de rapprochement.
+- Notifications Telegram (`services/telegram_notifier.py`) : indication concise des mensualités pré-liées ou candidates sur les opérations en attente / à venir, avec détail de l'écart s'il dépasse la tolérance.
+
+### Modifié
 - Telegram : affiche toujours les operations en attente / a venir dans chaque notification, meme en l'absence de nouvelle operation ajoutee.
 
 ## [Unreleased] - 2026-12-25

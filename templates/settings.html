@@ -111,6 +111,33 @@
       </form>
     </div>
 
+    <!-- Tolérance d'écart des mensualités -->
+    <div class="card p-3 mb-4">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-shield-exclamation me-2 text-warning"></i>Garde-fou d'écart sur mensualités</h2>
+      </div>
+      <p class="small text-body-secondary mb-3">
+        Signale un écart important lorsqu'une opération (ou opération à venir) diffère de la mensualité habituelle au-delà des deux seuils ci-dessous.
+      </p>
+      <form method="post" action="{{ url_for('save_reconciliation_settings_route') }}" class="row g-2 align-items-end">
+        <div class="col-sm-5">
+          <label class="form-label small fw-medium mb-1">Tolérance relative (%)</label>
+          <input type="number" step="1" min="0" max="500" name="recurring_deviation_pct"
+            class="form-control form-control-sm" value="{{ reconciliation_settings.pct | int }}">
+        </div>
+        <div class="col-sm-5">
+          <label class="form-label small fw-medium mb-1">Tolérance absolue (€)</label>
+          <input type="number" step="0.5" min="0" name="recurring_deviation_abs"
+            class="form-control form-control-sm" value="{{ reconciliation_settings.abs }}">
+        </div>
+        <div class="col-sm-2">
+          <button type="submit" class="btn btn-primary btn-sm w-100">
+            <i class="bi bi-save"></i>
+          </button>
+        </div>
+      </form>
+    </div>
+
     <!-- Maintenance Woob -->
     <div class="card p-3">
       <div class="d-flex justify-content-between align-items-center mb-2">
