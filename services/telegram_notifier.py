@@ -305,6 +305,7 @@ def build_sync_notification_text(
                 d = round(sum(x for x in amts if x < 0), 2)
                 upcoming_entries.append((acc, c, d, float(acc['current_balance']) + c + d))
     if show_balances:
+        upcoming_entries.clear()
         acc_ids = [int(a["id"]) for a in accounts]
         placeholders = ",".join("?" for _ in acc_ids)
         up_rows = conn.execute(
@@ -460,7 +461,8 @@ def build_sync_notification_text(
                 entry_lines = [" \u00b7 ".join(head_parts), payee]
                 rec_payee = str(t.get("reconciled_payee") or "").strip()
                 if rec_payee:
-                    entry_lines.append(f"\U0001f504 <i>Mensualit\u00e9 : {html.escape(rec_payee[:36])}</i>")
+                    suffix = "" if t.get("is_reconciled") else " (opération pré-liée)"
+                    entry_lines.append(f"\U0001f504 <i>Mensualit\u00e9 : {html.escape(rec_payee[:36])}{suffix}</i>")
                 detail_entries.append("\n".join(entry_lines))
             if len(added_txs) > max_items:
                 overflow_note = f"<i>+ {len(added_txs) - max_items} autre(s) op\u00e9ration(s)</i>"
@@ -487,18 +489,18 @@ def build_sync_notification_text(
             cand_payee = str(t.get('candidate_payee') or '').strip()
             if cand_payee:
                 dev = t.get('deviation') or {}
-                label_kind = 'Pr\u00e9-li\u00e9e' if t.get('is_prelinked') else 'Candidate'
+                role_tag = 'pr\u00e9-li\u00e9e' if t.get('is_prelinked') else 'candidate'
                 if dev.get('has_deviation'):
                     diff_str = _fmt_eur_tg(float(dev.get('diff_amount') or 0.0), signed=True)
                     pct_str = f"{float(dev.get('pct_diff') or 0.0):.0f}%"
                     rule_amt_str = _fmt_eur_tg(abs(float(t.get('candidate_amount') or 0.0)), signed=False)
                     card_lines.append(
-                        f"\u26a0\ufe0f <i>{label_kind} : {html.escape(cand_payee[:32])} "
-                        f"(\u00e9cart {html.escape(diff_str)} / {pct_str} vs {html.escape(rule_amt_str)})</i>"
+                        f"\u26a0\ufe0f <i>Mensualit\u00e9 : {html.escape(cand_payee[:32])} "
+                        f"({role_tag} \u00b7 \u00e9cart {html.escape(diff_str)} / {pct_str} vs {html.escape(rule_amt_str)})</i>"
                     )
                 else:
                     card_lines.append(
-                        f"\U0001f504 <i>{label_kind} : {html.escape(cand_payee[:32])}</i>"
+                        f"\U0001f504 <i>Mensualit\u00e9 : {html.escape(cand_payee[:32])} ({role_tag})</i>"
                     )
             p_cards.append('\n'.join(card_lines))
         lines.append('<blockquote>' + '\n\n'.join(p_cards) + '</blockquote>')

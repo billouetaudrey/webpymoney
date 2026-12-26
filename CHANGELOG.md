@@ -5,6 +5,12 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
+## [0.3.1] - 2026-12-26
+
+### Modifié
+- Notifications Telegram (`services/telegram_notifier.py`) : mention explicite `(pré-liée)` / `(candidate)` sur la ligne `Mensualité : ...` des opérations en attente / à venir (et `(opération pré-liée)` sur les ajouts non rapprochés), avec affichage de l'écart si notable, et suppression d'un doublon potentiel dans `upcoming_entries`.
+- Projections & soldes minimum mensuels (`app.py`) : prise en compte de `pending_recurring_id` pour éviter tout double comptage entre une opération à venir pré-liée et la mensualité correspondante.
+
 ## [0.3.0] - 2026-12-26
 
 ### Ajouté

@@ -194,6 +194,7 @@ def _load_transactions_df(
             t.account_id,
             t.category_id,
             t.recurring_id,
+            t.pending_recurring_id,
             t.date,
             t.payee,
             t.memo,
@@ -222,6 +223,7 @@ def _load_transactions_df(
         "account_id",
         "category_id",
         "recurring_id",
+        "pending_recurring_id",
         "date",
         "payee",
         "memo",
@@ -709,7 +711,22 @@ def _build_monthly_evolution_summary(
             inc_by_ym[ym] = inc_by_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] > 0]["amount"].sum())
             exp_by_ym[ym] = exp_by_ym.get(ym, 0.0) + float(non_tr[non_tr["amount"] < 0]["amount"].sum().__abs__())
 
+    prelinked_rec_dates: dict[int, list[date]] = {}
+    if not all_df.empty and "pending_recurring_id" in all_df.columns:
+        for _, row in all_df.dropna(subset=["pending_recurring_id"]).iterrows():
+            pr_id = int(row["pending_recurring_id"])
+            prelinked_rec_dates.setdefault(pr_id, []).append(date.fromisoformat(str(row["date"])[:10]))
+
+    def _occ_covered_by_prelinked(occ: dict[str, Any]) -> bool:
+        dates = prelinked_rec_dates.get(int(occ["recurring_id"]))
+        if not dates:
+            return False
+        occ_dt = date.fromisoformat(occ["date"])
+        return any(abs((occ_dt - d).days) <= 15 for d in dates)
+
     for occ in upcoming:
+        if _occ_covered_by_prelinked(occ):
+            continue
         ym = occ["date"][:7]
         amt = float(occ["amount"])
         net_all_by_ym[ym] = net_all_by_ym.get(ym, 0.0) + amt
@@ -999,6 +1016,7 @@ def compute_min_month_balance(
 
     daily_deltas: dict[date, float] = {}
     materialized_rec_keys: set[tuple[int, str]] = set()
+    prelinked_rec_dates: dict[int, list[date]] = {}
 
     if not all_acc_df.empty:
         in_month = all_acc_df[(all_acc_df["date"] >= m_start_iso) & (all_acc_df["date"] <= m_end_iso)]
@@ -1008,6 +1026,9 @@ def compute_min_month_balance(
             rec_id = row.get("recurring_id")
             if rec_id is not None and pd.notna(rec_id):
                 materialized_rec_keys.add((int(rec_id), str(row["date"])[:10]))
+            pre_id = row.get("pending_recurring_id") if "pending_recurring_id" in in_month.columns else None
+            if pre_id is not None and pd.notna(pre_id):
+                prelinked_rec_dates.setdefault(int(pre_id), []).append(d_dt)
 
     upcoming = get_upcoming_occurrences(
         conn,
@@ -1020,6 +1041,9 @@ def compute_min_month_balance(
         if occ_key in materialized_rec_keys:
             continue
         occ_dt = date.fromisoformat(occ["date"])
+        pre_dates = prelinked_rec_dates.get(int(occ["recurring_id"]))
+        if pre_dates and any(abs((occ_dt - d).days) <= 15 for d in pre_dates):
+            continue
         daily_deltas[occ_dt] = daily_deltas.get(occ_dt, 0.0) + float(occ["amount"])
 
     running = prev_bal
@@ -1740,9 +1764,19 @@ def create_app(db_path: str | None = None) -> Flask:
                 p_start = max(today + timedelta(days=1), date(year, 1, 1))
                 p_end = date(year, 12, 31)
                 if p_start <= p_end:
+                    pre_rec_dates_y: dict[int, list[date]] = {}
+                    if not all_df.empty and "pending_recurring_id" in all_df.columns:
+                        for _, pr_row in all_df.dropna(subset=["pending_recurring_id"]).iterrows():
+                            pre_rec_dates_y.setdefault(int(pr_row["pending_recurring_id"]), []).append(
+                                date.fromisoformat(str(pr_row["date"])[:10])
+                            )
                     up_y = get_upcoming_occurrences(conn, start_date=p_start, end_date=p_end, account_id=None)
                     for occ in up_y:
                         if int(occ["account_id"]) not in filtered_ids:
+                            continue
+                        occ_dt = date.fromisoformat(occ["date"])
+                        pre_dates = pre_rec_dates_y.get(int(occ["recurring_id"]))
+                        if pre_dates and any(abs((occ_dt - d).days) <= 15 for d in pre_dates):
                             continue
                         occ_m = int(occ["date"][5:7])
                         amt = float(occ["amount"])
