@@ -4104,10 +4104,67 @@ def create_app(db_path: str | None = None) -> Flask:
 
             accounts = get_accounts_with_balances(conn, include_archived=False)
             categories = get_categories(conn)
+            pct_thresh, abs_thresh = get_recurring_deviation_thresholds(conn)
 
-            # 6-month upcoming projection
+            rule_amt_map = {int(r["id"]): float(r["amount"]) for r in rules}
+            pre_rows = conn.execute(
+                """
+                SELECT
+                    t.id,
+                    t.account_id,
+                    t.pending_recurring_id,
+                    t.date,
+                    t.payee,
+                    t.amount,
+                    a.name AS account_name
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                WHERE t.pending_recurring_id IS NOT NULL AND a.is_archived = 0
+                ORDER BY t.date ASC, t.id ASC
+                """
+            ).fetchall()
+            prelinked_by_rule: dict[int, list[dict[str, Any]]] = {}
+            prelinked_dates_by_rule: dict[int, list[date]] = {}
+            for pr in pre_rows:
+                rid = int(pr["pending_recurring_id"])
+                amt_val = float(pr["amount"])
+                dev = (
+                    evaluate_recurring_amount_deviation(amt_val, rule_amt_map[rid], pct_thresh, abs_thresh)
+                    if rid in rule_amt_map
+                    else None
+                )
+                prelinked_by_rule.setdefault(rid, []).append(
+                    {
+                        "id": int(pr["id"]),
+                        "account_id": int(pr["account_id"]),
+                        "account_name": pr["account_name"],
+                        "date": str(pr["date"])[:10],
+                        "payee": pr["payee"],
+                        "amount": round(amt_val, 2),
+                        "deviation": dev,
+                    }
+                )
+                prelinked_dates_by_rule.setdefault(rid, []).append(parse_iso_date(str(pr["date"])[:10]))
+
+            for rule in rules:
+                plist = prelinked_by_rule.get(int(rule["id"]), [])
+                rule["prelinked_txs"] = plist
+                rule["prelinked_count"] = len(plist)
+                rule["prelinked_has_deviation"] = any(
+                    bool(p.get("deviation") and p["deviation"].get("has_deviation")) for p in plist
+                )
+
+            # 6-month upcoming projection (skip occurrences already covered by a pre-linked operation)
             horizon_end = today + timedelta(days=183)
-            upcoming = get_upcoming_occurrences(conn, start_date=today, end_date=horizon_end)
+            raw_upcoming = get_upcoming_occurrences(conn, start_date=today, end_date=horizon_end)
+            upcoming = [
+                occ
+                for occ in raw_upcoming
+                if not any(
+                    abs((parse_iso_date(occ["date"]) - d).days) <= 15
+                    for d in prelinked_dates_by_rule.get(int(occ["recurring_id"]), [])
+                )
+            ]
 
         monthly_income_est = 0.0
         monthly_expense_est = 0.0

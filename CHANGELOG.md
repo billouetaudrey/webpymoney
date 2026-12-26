@@ -5,6 +5,11 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
+## [0.4.1] - 2026-12-26
+
+### Ajouté
+- Page Mensualités (`/recurring`, `templates/recurring.html`) : affichage d'un badge `N pré-liée(s)` sur chaque règle concernée avec aperçu dépliable des opérations en attente / à venir pré-liées (date, libellé, montant, écart éventuel) et exclusion des occurrences déjà couvertes dans la projection à 6 mois.
+
 ## [0.4.0] - 2026-12-26
 
 ### Ajouté
