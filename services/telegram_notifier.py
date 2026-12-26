@@ -243,6 +243,46 @@ def build_sync_notification_text(
     # Upcoming balances (date > today). Add AND fitid LIKE 'pending_%' for PDNG only.
     upcoming_entries: list[tuple[dict[str, Any], float, float, float]] = []
     overdraft_alerts: list[str] = []
+    # tg-pending-always-v4: toujours lister les operations en attente / a venir, meme sans nouvel ajout
+    pending_txs: list[dict[str, Any]] = []
+    if accounts:
+        acc_ids = [int(a['id']) for a in accounts]
+        acc_names = {int(a['id']): str(a['name']) for a in accounts}
+        ph = ','.join('?' for _ in acc_ids)
+        cols = {r[1] for r in conn.execute('PRAGMA table_info(transactions)').fetchall()}
+        conds = ['date > ?']
+        if 'fitid' in cols:
+            conds.append("LOWER(COALESCE(fitid, '')) LIKE 'pending_%'")
+        if 'status' in cols:
+            conds.append("LOWER(COALESCE(status, '')) IN ('pending', 'en_attente', 'pdng')")
+        if 'is_pending' in cols:
+            conds.append('COALESCE(is_pending, 0) = 1')
+        where_extra = '(' + ' OR '.join(conds) + ')'
+        order_col = 'id DESC' if 'id' in cols else 'rowid DESC'
+        p_rows = conn.execute(
+            f'SELECT account_id, date, payee, amount FROM transactions '
+            f'WHERE account_id IN ({ph}) AND {where_extra} ORDER BY date ASC, {order_col} LIMIT 15',
+            (*acc_ids, today_iso),
+        ).fetchall()
+        for r in p_rows:
+            aid = int(r[0])
+            pending_txs.append({
+                'account_id': aid,
+                'account_name': acc_names.get(aid, ''),
+                'date': str(r[1] or '')[:10],
+                'payee': str(r[2] or 'Operation en attente').strip(),
+                'amount': float(r[3] or 0.0),
+            })
+    if pending_txs and 'upcoming_entries' in locals() and not upcoming_entries:
+        by_acc: dict[int, list[float]] = {}
+        for t in pending_txs:
+            by_acc.setdefault(int(t['account_id']), []).append(float(t['amount']))
+        for acc in accounts:
+            amts = by_acc.get(int(acc['id']), [])
+            if amts:
+                c = round(sum(x for x in amts if x > 0), 2)
+                d = round(sum(x for x in amts if x < 0), 2)
+                upcoming_entries.append((acc, c, d, float(acc['current_balance']) + c + d))
     if show_balances:
         acc_ids = [int(a["id"]) for a in accounts]
         placeholders = ",".join("?" for _ in acc_ids)
@@ -281,6 +321,7 @@ def build_sync_notification_text(
         and not added_txs
         and added_count == 0
         and not upcoming_entries
+        and not pending_txs
         and not overdraft_alerts
         and not dsp2_warnings
     ):
@@ -408,6 +449,21 @@ def build_sync_notification_text(
             label = "1 nouvelle op\u00e9ration" if added_count == 1 else f"{added_count} nouvelles op\u00e9rations"
             lines.append(f"\U0001f4e5 <b>{label}</b>")
 
+    if pending_txs:
+        lines.append('')
+        lines.append(f'\u23f3 <b>En attente ({len(pending_txs)})</b>')
+        show_p_acc = len(accounts) > 1
+        p_cards = []
+        for t in pending_txs[:15]:
+            amt = float(t['amount'])
+            dot = '\U0001f7e2' if amt > 0 else ('\U0001f534' if amt < 0 else '\u26aa')
+            d_fr = _fmt_short_date(t['date'])
+            parts = [f'{dot} <b>{d_fr}</b>' if d_fr else dot, f'<code>{html.escape(_fmt_eur_tg(amt, signed=True))}</code>']
+            if show_p_acc and t['account_name']:
+                parts.append(f"<i>{html.escape(t['account_name'])}</i>")
+            payee = html.escape(t['payee'][:56])
+            p_cards.append(' \u00b7 '.join(parts) + '\n' + payee)
+        lines.append('<blockquote>' + '\n\n'.join(p_cards) + '</blockquote>')
     base_text = "\n".join(lines)
     if not detail_entries:
         return base_text[:TELEGRAM_MAX_LEN]

@@ -5,6 +5,11 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Gestionnaire de version sémantique (SemVer)](https://semver.org/lang/fr/).
 
+## [Unreleased] - 2026-12-26
+
+### Modifie
+- Telegram : affiche toujours les operations en attente / a venir dans chaque notification, meme en l'absence de nouvelle operation ajoutee.
+
 ## [Unreleased] - 2026-12-25
 
 ### Modifie
